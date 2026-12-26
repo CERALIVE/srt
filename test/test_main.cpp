@@ -250,4 +250,7 @@ void TestMockCUDT::processCtrlAck(const CPacket& pkt, const sync::steady_clock::
 int TestMockCUDT::flowWindowSize() const { return core->m_iFlowWindowSize; }
 void TestMockCUDT::setFlowWindowSize(int v) { core->m_iFlowWindowSize = v; }
 
+void TestMockCUDT::setBrokenCounter(int v) { core->m_iBrokenCounter = v; }
+void TestMockCUDT::checkBrokenSockets() { CUDT::uglobal().checkBrokenSockets(); }
+
 }

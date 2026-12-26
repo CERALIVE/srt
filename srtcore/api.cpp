@@ -2878,13 +2878,14 @@ void srt::CUDTUnited::checkBrokenSockets()
 
                 if (has_avail_packets)
                 {
-                    const int bc = u.m_iBrokenCounter.load();
-                    if (bc > 0)
-                    {
-                        // if there is still data in the receiver buffer, wait longer
-                        s->core().m_iBrokenCounter.store(bc - 1);
+                    // if there is still data in the receiver buffer, wait longer
+                    // CERALIVE time-based retention: m_iBrokenCounter is a time in seconds.
+                    // Do not count the passes, every closed socket triggers an extra one.
+                    const steady_clock::time_point now = steady_clock::now();
+                    if (is_zero(s->m_tsRetentionStart))
+                        s->m_tsRetentionStart = now;
+                    if (now - s->m_tsRetentionStart < seconds_from(u.m_iBrokenCounter.load()))
                         continue;
-                    }
                 }
             }
             else

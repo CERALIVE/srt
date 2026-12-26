@@ -18,9 +18,10 @@ ABI comparison baseline used by `.github/workflows/abi.yml` stays at
 one release behind, never in the same change that cuts a release.
 
 The functional CeraLive changes to the C/C++ source are the three socket options
-(`SRTO_REORDERFREEZE = 120`, `SRTO_PERIODICNAKGATE = 119`, `SRTO_SRTLAPATCHES = 118`)
-and the deterministic socket-teardown fix. Everything else the fork carries is
-packaging and CI (documented at the end for completeness).
+(`SRTO_REORDERFREEZE = 120`, `SRTO_PERIODICNAKGATE = 119`, `SRTO_SRTLAPATCHES = 118`),
+the deterministic socket-teardown fix, and the time-based retention of unread data.
+Everything else the fork carries is packaging and CI (documented at the end for
+completeness).
 
 ---
 
@@ -117,6 +118,34 @@ These lifecycle assertions are **required gates** — they must not be relaxed o
 away (see [`AGENTS.md`](../AGENTS.md) → TEST). The determinism matters on the device
 because `cerastream` opens and closes SRT sockets across stream start/stop cycles; a
 non-deterministic teardown surfaces as flaky reconnects.
+
+---
+
+## 5. Time-based retention of unread data
+
+- **Type:** correctness fix, no new option, no API or ABI change.
+- **Where:** `srtcore/api.cpp` (`CUDTUnited::checkBrokenSockets()`, tagged
+  `// CERALIVE time-based retention`), `srtcore/api.h` (`m_tsRetentionStart`), a comment
+  in `srtcore/core.h`, `test/test_departed_peer.cpp` (tests, with two accessors in
+  `test/test_env.h` and `test/test_main.cpp`).
+
+**Rationale.** When a peer leaves, libsrt keeps the data that the application has not
+read yet. Upstream limits this with `m_iBrokenCounter` (60, or 30 after a timeout) and
+lowers it on every pass of the garbage collector. A pass runs once a second, but also
+on every `srt_close` in the process. On a busy server 60 closed connections were
+therefore enough to drop media that was not due yet. The same numbers are now seconds,
+counted from the first pass that finds the connection broken. On a quiet server nothing
+changes. The start time has its own field and is set only once. `m_tsClosureTimeStamp`
+is not usable for it: `newConnection()` renews that one on every handshake that a
+departed peer repeats, which would keep the data without a limit.
+
+**Limits.** One departed connection holds at most its own receive buffer, for about 60
+seconds, and only until the application has read everything or calls `srt_close`. A
+server that never closes departed connections holds the data of up to 60 seconds, no
+matter how many others close. That was already so on a quiet server.
+
+**Upstream sync.** Haivision `master` still counts passes (checked 2026-12-26). Retire
+this patch when upstream limits the time itself.
 
 ---
 
