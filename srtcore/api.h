@@ -144,6 +144,7 @@ public:
     /// of sockets in order to prevent other methods from accessing invalid address.
     /// A timer is started and the socket will be removed after approximately
     /// 1 second (see CUDTUnited::checkBrokenSockets()).
+    /// Until then: time when the GC first found the socket broken with unread data.
     //sync::steady_clock::time_point m_tsClosureTimeStamp;
     sync::AtomicClock<sync::steady_clock> m_tsClosureTimeStamp;
 
