@@ -1,3 +1,4 @@
+#include <functional>
 #include <thread>
 #include <vector>
 
@@ -83,6 +84,25 @@ protected:
         EXPECT_NE(srt_close(srt_create_socket()), SRT_ERROR);
         m_mock.checkBrokenSockets();
     }
+
+    // The application neither reads nor closes.
+    void expectDroppedInTime(const std::function<void()>& meanwhile)
+    {
+        // Shortened from 60 seconds.
+        ASSERT_TRUE(m_mock.setSocket(m_accepted));
+        m_mock.setBrokenCounter(2);
+
+        const steady_clock::time_point deadline = m_left + seconds_from(20);
+        while (srt_getsockstate(m_accepted) == SRTS_BROKEN && steady_clock::now() < deadline)
+        {
+            meanwhile();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        const steady_clock::duration kept = steady_clock::now() - m_left;
+
+        EXPECT_NE(srt_getsockstate(m_accepted), SRTS_BROKEN) << "the unread data is kept without a limit";
+        EXPECT_GE(count_milliseconds(kept), 2000) << "the unread data has been dropped too early";
+    }
 };
 
 TEST_F(DepartedPeer, KeepsUnreadDataWhileOthersClose)
@@ -119,18 +139,45 @@ TEST_F(DepartedPeer, DropsUnreadDataWhenTimeIsUp)
     if (HasFatalFailure())
         return;
 
-    // Shortened from 60 seconds. The application neither reads nor closes.
-    ASSERT_TRUE(m_mock.setSocket(m_accepted));
-    m_mock.setBrokenCounter(2);
+    expectDroppedInTime([this] { closeOtherConnection(); });
+}
 
-    const steady_clock::time_point deadline = m_left + seconds_from(20);
-    while (srt_getsockstate(m_accepted) == SRTS_BROKEN && steady_clock::now() < deadline)
-    {
-        closeOtherConnection();
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    const steady_clock::duration kept = steady_clock::now() - m_left;
+TEST_F(DepartedPeer, DropsUnreadDataWhilePeerRepeatsHandshake)
+{
+    deliverAndLeave(100);
+    if (HasFatalFailure())
+        return;
 
-    EXPECT_NE(srt_getsockstate(m_accepted), SRTS_BROKEN) << "the unread data is kept without a limit";
-    EXPECT_GE(count_milliseconds(kept), 2000) << "the unread data has been dropped too early";
+    // With a full accept queue the listener refuses a repeated handshake right
+    // after it has dealt with the departed connection.
+    const int eid = srt_epoll_create();
+    const int events = SRT_EPOLL_IN;
+    ASSERT_NE(srt_epoll_add_usock(eid, m_listener, &events), SRT_ERROR);
+    sockaddr_any sa;
+    int salen = sa.storage_size();
+    ASSERT_NE(srt_getsockname(m_listener, sa.get(), &salen), SRT_ERROR);
+    MAKE_UNIQUE_SOCK(waiting, "waiting", srt_create_socket());
+    ASSERT_NE(srt_connect(waiting, sa.get(), salen), SRT_ERROR) << srt_getlasterror_str();
+    SRT_EPOLL_EVENT queued;
+    ASSERT_EQ(srt_epoll_uwait(eid, &queued, 1, 10000), 1);
+    srt_epoll_release(eid);
+
+    const CUDTSocket* departed = m_mock.locateSocket(m_accepted);
+    ASSERT_TRUE(departed != NULL);
+    const sockaddr_any peer = departed->m_PeerAddr;
+    const int32_t peer_id = departed->m_PeerID;
+    const int32_t peer_isn = departed->m_iISN;
+
+    bool matched = false;
+    expectDroppedInTime([&] {
+        CHandShake hs;
+        hs.m_iID = peer_id;
+        hs.m_iISN = peer_isn;
+        int error = SRT_REJ_UNKNOWN;
+        CUDT* existing = NULL;
+        EXPECT_EQ(CUDT::uglobal().newConnection(m_listener, peer, CPacket(), (hs), (error), (existing)), -1);
+        EXPECT_EQ(error, SRT_REJ_BACKLOG);
+        matched = matched || departed->m_Status.load() == SRTS_CLOSED;
+    });
+    EXPECT_TRUE(matched) << "the handshake did not match the departed connection";
 }

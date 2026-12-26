@@ -2882,9 +2882,9 @@ void srt::CUDTUnited::checkBrokenSockets()
                     // CERALIVE time-based retention: m_iBrokenCounter is a time in seconds.
                     // Do not count the passes, every closed socket triggers an extra one.
                     const steady_clock::time_point now = steady_clock::now();
-                    if (is_zero(s->m_tsClosureTimeStamp.load()))
-                        s->m_tsClosureTimeStamp = now;
-                    if (now - s->m_tsClosureTimeStamp.load() < seconds_from(u.m_iBrokenCounter.load()))
+                    if (is_zero(s->m_tsRetentionStart))
+                        s->m_tsRetentionStart = now;
+                    if (now - s->m_tsRetentionStart < seconds_from(u.m_iBrokenCounter.load()))
                         continue;
                 }
             }

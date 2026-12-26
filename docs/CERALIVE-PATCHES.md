@@ -125,8 +125,8 @@ non-deterministic teardown surfaces as flaky reconnects.
 
 - **Type:** correctness fix, no new option, no API or ABI change.
 - **Where:** `srtcore/api.cpp` (`CUDTUnited::checkBrokenSockets()`, tagged
-  `// CERALIVE time-based retention`), comments in `srtcore/api.h` and
-  `srtcore/core.h`, `test/test_departed_peer.cpp` (tests, with two accessors in
+  `// CERALIVE time-based retention`), `srtcore/api.h` (`m_tsRetentionStart`), a comment
+  in `srtcore/core.h`, `test/test_departed_peer.cpp` (tests, with two accessors in
   `test/test_env.h` and `test/test_main.cpp`).
 
 **Rationale.** When a peer leaves, libsrt keeps the data that the application has not
@@ -135,7 +135,9 @@ lowers it on every pass of the garbage collector. A pass runs once a second, but
 on every `srt_close` in the process. On a busy server 60 closed connections were
 therefore enough to drop media that was not due yet. The same numbers are now seconds,
 counted from the first pass that finds the connection broken. On a quiet server nothing
-changes.
+changes. The start time has its own field and is set only once. `m_tsClosureTimeStamp`
+is not usable for it: `newConnection()` renews that one on every handshake that a
+departed peer repeats, which would keep the data without a limit.
 
 **Limits.** One departed connection holds at most its own receive buffer, for about 60
 seconds, and only until the application has read everything or calls `srt_close`. A
