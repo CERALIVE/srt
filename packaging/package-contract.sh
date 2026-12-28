@@ -75,4 +75,5 @@ if grep -qE '1\.5\.[56]' "${runtime}"; then
 	fail "runtime-package.yml still references a stale release"
 fi
 
+bash "${root}/packaging/workflow-contract.sh"
 printf 'package-contract: OK (%s / Provides (= %s))\n' "${EXPECT_CI_VERSION}" "${EXPECT_TLS_VERSION}"

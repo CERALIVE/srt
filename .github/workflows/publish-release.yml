@@ -94,13 +94,26 @@ jobs:
           deb="dist/libsrt1.5-ceralive_${CERALIVE_SRT_VERSION}_${DEB_ARCH}.deb"
           dpkg-deb -I "${deb}"
           tmp="$(mktemp -d)"
+          trap 'rm -rf -- "$tmp"' EXIT
           dpkg-deb -x "${deb}" "${tmp}"
           test -L "${tmp}/usr/lib/$(dpkg-architecture -a "${DEB_ARCH}" -qDEB_HOST_MULTIARCH)/libsrt-gnutls.so.1.5"
           tool="${tmp}/usr/bin/srt-live-transmit"
           test -x "${tool}"
-          objdump -p "${tool}" | grep -q 'NEEDED.*libsrt.so.1.5'
-          ! objdump -p "${tool}" | grep -qE 'NEEDED.*lib(ssl|crypto)\.so'
-          rm -rf "${tmp}"
+          if ! inspection=$(objdump -p "${tool}"); then
+            echo "Cannot inspect srt-live-transmit dependencies on ${DEB_ARCH}" >&2
+            exit 1
+          fi
+          awk '
+            $1 == "NEEDED" && NF == 2 && $2 == "libsrt.so.1.5" { srt = 1 }
+            $1 == "NEEDED" && /lib(ssl|crypto)\.so/ {
+              print "Forbidden dependency: " $2 > "/dev/stderr"
+              forbidden = 1
+            }
+            END {
+              if (!srt) print "Missing dependency: libsrt.so.1.5" > "/dev/stderr"
+              if (!srt || forbidden) exit 1
+            }
+          ' <<<"$inspection"
       - name: Verify GStreamer runtime replacement
         if: matrix.arch == 'amd64'
         env:

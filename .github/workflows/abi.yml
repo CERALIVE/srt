@@ -176,13 +176,19 @@ jobs:
         RES=0
         abi-compliance-checker -l libsrt -old libsrt-base.dump -new libsrt-pr.dump || RES=$?
         # Flatten the report for download-preview
-        cd compat_reports
-        REPORT=$(find . -name *.html)
-        cp $REPORT compat_report.html
-        cd ..
-        if (( $RES != 0 )); then
+        # Keep find's exit status even if it prints a path before failing.
+        list=$(mktemp)
+        trap 'rm -f -- "$list"' EXIT
+        find compat_reports -type f -name '*.html' -print0 >"$list"
+        mapfile -d '' -t reports <"$list"
+        if (( ${#reports[@]} != 1 )); then
+          echo "Expected one ABI report, found ${#reports[@]}" >&2
+          exit 1
+        fi
+        cp -- "${reports[0]}" compat_reports/compat_report.html
+        if (( RES != 0 )); then
            echo "ABI/API Compatibility check failed with value $RES"
-           echo "RES=$RES" >>$GITHUB_ENV
+           echo "RES=$RES" >>"$GITHUB_ENV"
            exit 0
         fi
     - name: Download report
@@ -193,5 +199,5 @@ jobs:
         archive: false
     - name: Final result
       run: |
-        echo "Final result: $RES"
-        exit $RES
+        echo "Final result: ${RES-0}"
+        exit "${RES-0}"
