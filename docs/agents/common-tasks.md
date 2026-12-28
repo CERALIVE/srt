@@ -18,6 +18,8 @@ BOUNDARY).
 | Update routing/build/test guidance | Edit this `AGENTS.md` |
 | Confirm the runtime contract | [ROLE IN THE GROUP](role-in-the-group.md#role-in-the-group); the device uses `libsrt1.5-ceralive` |
 
-`runtime-package.yml` runs the package contract and GStreamer replacement gate. Run
-the commands below locally before changing the fork or its package recipe.
+`publish-release.yml` runs the package contract and GStreamer replacement gate.
+Run `bash packaging/package-contract.sh` with Python 3 and PyYAML for offline
+event, dependency and ABI report fixtures. These do not install the package,
+check real GStreamer linkage or compare compiled libraries.
 

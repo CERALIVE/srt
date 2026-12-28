@@ -13,7 +13,7 @@ upstream **v1.5.7** (`899348d`, KMREQ and encryption-state validation, ACK and D
 validation, FEC bounds, bonding BACKUP lifetime safety, and sample-tool path
 validation). All CeraLive patches below are retained. That sync ships as the
 `1.5.7+ceralive.2` release described under [Releases](#releases) below; the immutable
-ABI comparison baseline used by `.github/workflows/abi.yml` is
+ABI comparison baseline used by `.github/workflows/publish-release.yml` is
 `srt-v1.5.7+ceralive.2`. Advance it only after a new runtime has shipped.
 
 The functional CeraLive changes to the C/C++ source are the three socket options
@@ -240,9 +240,10 @@ C/C++ patches.
 - **Bundled SRT sample tools** — `feat(packaging): bundle SRT sample tools into
   libsrt1.5-ceralive` (`9b02dc7`): ships `srt-live-transmit` and siblings in the same
   package, dynamically linked against the one shipped `libsrt.so.1.5` (single-fork
-  invariant preserved; verified in `runtime-package.yml` / `publish-release.yml`).
-- **CI** — `runtime-package.yml` (package contract + GStreamer replacement gate),
-  `publish-release.yml` (release + apt dispatch), and bounded ccache coverage across
+  invariant preserved; verified in `publish-release.yml`).
+- **CI**: `publish-release.yml` runs the package contract, GStreamer replacement
+  and shipped ABI checks. Only manual runs on `master` can publish and request
+  an apt reindex. The fork also keeps bounded ccache coverage across
   the upstream test workflows (`ubuntu-c++03.yml`, `ubuntu-c++11.yml`, `macos.yml`,
   `windows-msvc-noenc.yml`). See [`AGENTS.md`](../AGENTS.md) → CI COMPILER-CACHE
   COVERAGE.

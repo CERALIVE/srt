@@ -9,8 +9,14 @@ marked as CERALIVE additions.
 - Remote: `origin https://github.com/CERALIVE/srt` — do NOT add a remote pointing
   at `Haivision/srt` or any other fork parent (Rule C). Upstream commits are
   fetched transiently by SHA, never via a retained remote.
-- `runtime-package.yml` validates the Debian artifact and its real GStreamer
-  replacement behavior on every packaging/source PR.
+- `publish-release.yml` is the only extra executable workflow. It checks the
+  Debian artifact and GStreamer replacement on PRs targeting `master` and
+  pushes to `master` or `release/**`. The shipped ABI check runs on PRs and
+  pushes to `master` or `dev`, independently of the shared `abi.yml`.
+- Automatic jobs have read-only repository permissions. Manual dispatch on
+  `master` runs both gates. Publication requires both gates, a newer version
+  and successful amd64 and arm64 builds. Only the publishing job has write
+  access and the apt dispatch token.
 - No `.github/dependabot.yml`: adding it would churn upstream's action pins and is
   out of scope for a vendored build-time source.
 
@@ -34,7 +40,7 @@ This branch merges Haivision **v1.5.7** (`899348d`) as a true merge, retaining
 handshake, ACK, DROPREQ, FEC, bonding and sample-tool hardening. The published
 package is `1.5.7+ceralive.2`.
 
-`.github/workflows/abi.yml` compares proposed builds with the immutable
+`.github/workflows/publish-release.yml` compares proposed builds with the immutable
 `srt-v1.5.7+ceralive.2` tag: the latest shipped CeraLive source release. This
 tests compatibility against the ABI that device consumers actually received,
 without depending on a fork-external or absent ref. Advance this baseline only

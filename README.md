@@ -213,6 +213,10 @@ opt-in reorder freeze and deterministic socket teardown. See
 [CeraLive Patch Set](docs/CERALIVE-PATCHES.md). The published runtime package and ABI
 reference are `1.5.7+ceralive.2` and `srt-v1.5.7+ceralive.2`, respectively.
 
+`publish-release.yml` checks the device package and the shipped ABI automatically.
+Only a manual run on `master` can publish a release. Run the offline checks with
+`bash packaging/package-contract.sh` (requires Python 3 with PyYAML).
+
 - [Release notes](https://github.com/Haivision/srt/releases)
 - [SRT versioning](./docs/dev/developers-guide.md#versioning)
 

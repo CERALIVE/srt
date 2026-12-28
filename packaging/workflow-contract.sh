@@ -4,19 +4,19 @@ set -euo pipefail
 # Replay the workflow shell blocks offline. No package install or ABI build.
 workflows="$(cd "$(dirname "$0")/../.github/workflows" && pwd)"
 step() {
-	awk -v name="$2" '
+	awk -v name="$1" '
 		/^[ ]*- name: / { selected = ($0 ~ ("- name: " name "$")) }
 		body && NF && match($0, /[^ ]/) <= indent { exit }
 		body { print substr($0, indent + 1); next }
 		selected && /run: \|$/ { indent = index($0, "run:") + 1; body = 1 }
 		END { if (!body) exit 1 }
-	' "${workflows}/$1.yml"
+	' "${workflows}/publish-release.yml"
 }
-verify=$(step publish-release 'Verify package contract')
-compare=$(step abi abi-check)
+verify=$(step 'Verify package contract')
+compare=$(step abi-check)
 [[ $compare == 'sudo apt install '*$'\n'* ]]
 compare=${compare#*$'\n'}
-final=$(step abi 'Final result')
+final=$(step 'Final result')
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 cd "$scratch"

@@ -8,7 +8,6 @@ readonly EXPECT_TLS_VERSION="1.5.7"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 builder="${root}/packaging/build-deb.sh"
 publish="${root}/.github/workflows/publish-release.yml"
-runtime="${root}/.github/workflows/runtime-package.yml"
 guard="${root}/packaging/check-release-version.sh"
 
 fail() { printf 'package-contract: FAIL: %s\n' "$1" >&2; exit 1; }
@@ -65,15 +64,13 @@ if bash "${guard}" 1.5.7+ceralive.3 <<<"${tags}"$'\nsrt-vbroken' 2>/dev/null; th
 	fail "accepted release with malformed tag history"
 fi
 
-grep -qFx '  SRT_BASE: srt-v1.5.7+ceralive.2' "${root}/.github/workflows/abi.yml" \
+grep -qFx '  SRT_BASE: srt-v1.5.7+ceralive.2' "${publish}" \
 	|| fail "ABI baseline must be the shipped srt-v1.5.7+ceralive.2"
-grep -qFx "              CERALIVE_SRT_VERSION=${EXPECT_CI_VERSION} packaging/build-deb.sh" "${runtime}" \
-	|| fail "runtime-package.yml must build ${EXPECT_CI_VERSION}"
-grep -qFx "              packaging/verify-runtime-replacement.sh dist/libsrt1.5-ceralive_${EXPECT_CI_VERSION}_amd64.deb" "${runtime}" \
-	|| fail "runtime-package.yml must verify ${EXPECT_CI_VERSION}"
-if grep -qE '1\.5\.[56]' "${runtime}"; then
-	fail "runtime-package.yml still references a stale release"
-fi
+grep -qFx "              CERALIVE_SRT_VERSION=${EXPECT_CI_VERSION} packaging/build-deb.sh" "${publish}" \
+	|| fail "publish-release.yml must build ${EXPECT_CI_VERSION}"
+grep -qFx "              packaging/verify-runtime-replacement.sh dist/libsrt1.5-ceralive_${EXPECT_CI_VERSION}_amd64.deb" "${publish}" \
+	|| fail "publish-release.yml must verify ${EXPECT_CI_VERSION}"
 
+python3 -I "${root}/packaging/workflow-events.py"
 bash "${root}/packaging/workflow-contract.sh"
 printf 'package-contract: OK (%s / Provides (= %s))\n' "${EXPECT_CI_VERSION}" "${EXPECT_TLS_VERSION}"

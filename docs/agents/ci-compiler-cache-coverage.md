@@ -23,8 +23,7 @@ block the first content-keyed save.
 
 | Workflow | Coverage |
 |----------|----------|
-| `runtime-package.yml` | Existing Docker-mounted ccache, normalized to the shared key/size/launcher contract |
-| `publish-release.yml` | Host test build and Docker package build share the restored per-architecture cache |
+| `publish-release.yml` | Separate caches for the Docker runtime check, current and shipped ABI dumps, and manual builds. Host tests and the manual Docker build share a per-architecture cache. |
 | `abi.yml` | Separate current/base caches prevent concurrent writers while preserving stable restore prefixes |
 | `ubuntu-c++03.yml`, `ubuntu-c++11.yml`, `macos.yml` | Native Makefile builds use the CMake launchers (renamed from `cxx03-ubuntu.yaml` / `cxx11-ubuntu.yaml` / `cxx11-macos.yaml` in the upstream v1.5.6 CI restructure; CeraLive ccache carried onto the renamed files) |
 | `windows-msvc-noenc.yml` | Uses Ninja with an explicit x64 MSVC developer environment because CMake compiler launchers are supported by Makefile/Ninja generators, not the Visual Studio generator (renamed from `cxx11-win.yaml`) |

@@ -46,7 +46,7 @@ against offline tag fixtures without building. It locks, in addition to the
 | `Provides` | `libsrt1.5-gnutls (= 1.5.7)`, `libsrt1.5-openssl (= 1.5.7)` |
 | `Conflicts` / `Replaces` | `libsrt1.5-gnutls`, `libsrt1.5-openssl` |
 | SONAME | `libsrt.so.1.5` |
-| No stale pin | Neither `publish-release.yml` nor `runtime-package.yml` may retain a `1.5.5` or `1.5.6` reference. |
+| No stale pin | No job in `publish-release.yml` may retain a `1.5.5` or `1.5.6` reference. |
 
 The versioned `Provides` is what lets this package *replace* both Debian TLS
 flavours rather than co-install beside them — the single-fork invariant depends on

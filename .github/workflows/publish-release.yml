@@ -1,6 +1,10 @@
 name: Publish CeraLive SRT Runtime
 
 on:
+  push:
+    branches: [master, dev, 'release/**']
+  pull_request:
+    branches: [master, dev]
   workflow_dispatch:
     inputs:
       version:
@@ -9,16 +13,185 @@ on:
         type: string
 
 concurrency:
-  group: ${{ github.workflow }}
-  cancel-in-progress: false
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
+env:
+  SRT_BASE: srt-v1.5.7+ceralive.2
+
 jobs:
-  version:
+  package:
+    if: >-
+      github.event_name == 'push' && github.ref != 'refs/heads/dev' ||
+      github.event_name == 'pull_request' && github.base_ref == 'master' ||
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+      - name: Configure ccache environment
+        run: echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
+      - name: Restore ccache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: srt-ccache-runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('CMakeLists.txt', 'cmake_object_lib_support.c', 'common/**', 'haicrypt/**', 'packaging/**', 'scripts/**', 'srtcore/**') }}
+          restore-keys: srt-ccache-runtime-${{ runner.os }}-${{ runner.arch }}-
+      - name: Build and verify the runtime package
+        run: |
+          mkdir -p "$CCACHE_DIR"
+          docker run --rm \
+            -v "$PWD":/src \
+            -v "$CCACHE_DIR":/root/.cache/ccache \
+            -w /src \
+            debian:bookworm \
+            bash -lc '
+              set -e
+              apt-get update -qq
+              DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+                build-essential ccache cmake dpkg-dev libgnutls28-dev pkg-config python3-yaml
+              ccache --max-size=200M
+              ccache --zero-stats
+              trap "ccache --show-stats" EXIT
+              CMAKE_C_COMPILER_LAUNCHER=ccache \
+                CMAKE_CXX_COMPILER_LAUNCHER=ccache \
+              CERALIVE_SRT_VERSION=1.5.7+ceralive.0~ci packaging/build-deb.sh
+              packaging/package-contract.sh
+              packaging/verify-runtime-replacement.sh dist/libsrt1.5-ceralive_1.5.7+ceralive.0~ci_amd64.deb
+            '
+      - name: Save ccache
+        if: ${{ success() && github.event_name != 'pull_request' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: srt-ccache-runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('CMakeLists.txt', 'cmake_object_lib_support.c', 'common/**', 'haicrypt/**', 'packaging/**', 'scripts/**', 'srtcore/**') }}
+
+  # Compare with what devices received, independently of upstream's ABI policy.
+  abi_dump:
+    name: Shipped ABI dump (${{ matrix.target }})
+    if: >-
+      github.event_name == 'pull_request' ||
+      github.event_name == 'push' && github.ref == 'refs/heads/dev' ||
+      github.ref == 'refs/heads/master'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [pr, base]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.target == 'base' && format('refs/tags/{0}', env.SRT_BASE) || github.sha }}
+      - name: Configure ccache environment
+        run: echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
+      - name: Restore ccache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: srt-ccache-shipped-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('CMakeLists.txt', 'cmake_object_lib_support.c', 'apps/**', 'common/**', 'haicrypt/**', 'scripts/**', 'srtcore/**', 'test/**', 'testing/**') }}
+          restore-keys: srt-ccache-shipped-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-
+      - name: Build and dump
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ccache abi-dumper abi-compliance-checker tcl
+          ccache --max-size=200M
+          ccache --zero-stats
+          mkdir _build
+          cd _build
+          cmake -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DENABLE_BONDING=1 -DENABLE_PKTINFO=1 -DENABLE_MAXREXMITBW=1 ../
+          cmake --build ./
+          make install DESTDIR=./installdir
+          label="${SRT_BASE:?}"
+          if [[ $TARGET == pr ]]; then
+            version=$(../scripts/get-build-version.tcl full)
+            revision=$(git rev-parse --short HEAD)
+            label="v${version}dev-${revision}"
+          fi
+          abi-dumper libsrt.so -o "libsrt-$TARGET.dump" -public-headers installdir/usr/local/include/srt/ -lver "$label"
+          sha256sum "libsrt-$TARGET.dump"
+      - name: Save ccache
+        if: ${{ success() && github.event_name != 'pull_request' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: srt-ccache-shipped-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('CMakeLists.txt', 'cmake_object_lib_support.c', 'apps/**', 'common/**', 'haicrypt/**', 'scripts/**', 'srtcore/**', 'test/**', 'testing/**') }}
+      - name: Show ccache statistics
+        if: always()
+        run: ccache --show-stats
+      - uses: actions/upload-artifact@v7
+        with:
+          name: abidump_${{ matrix.target }}
+          path: _build/libsrt-${{ matrix.target }}.dump
+          if-no-files-found: error
+
+  check_abi:
+    name: Compare shipped ABI
+    needs: abi_dump
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download base dump
+        uses: actions/download-artifact@v8
+        with:
+          name: abidump_base
+          path: .
+      - name: Download pr dump
+        uses: actions/download-artifact@v8
+        with:
+          name: abidump_pr
+          path: .
+      - name: abi-check
+        run: |
+          sudo apt install -y abi-dumper abi-compliance-checker tcl
+          echo "FILESYSTEM state before running abi-check at $PWD"
+          ls -l
+          sha256sum libsrt-base.dump
+          sha256sum libsrt-pr.dump
+          RES=0
+          abi-compliance-checker -l libsrt -old libsrt-base.dump -new libsrt-pr.dump || RES=$?
+          # Flatten the report for download-preview
+          # Keep find's exit status even if it prints a path before failing.
+          list=$(mktemp)
+          trap 'rm -f -- "$list"' EXIT
+          find compat_reports -type f -name '*.html' -print0 >"$list"
+          mapfile -d '' -t reports <"$list"
+          if (( ${#reports[@]} != 1 )); then
+            echo "Expected one ABI report, found ${#reports[@]}" >&2
+            exit 1
+          fi
+          cp -- "${reports[0]}" compat_reports/compat_report.html
+          if (( RES != 0 )); then
+             echo "ABI/API Compatibility check failed with value $RES"
+             echo "RES=$RES" >>"$GITHUB_ENV"
+             exit 0
+          fi
+      - name: Download report
+        uses: actions/upload-artifact@v7
+        with:
+          name: abi-compliance-report
+          path: compat_reports/compat_report.html
+          archive: false
+      - name: Final result
+        run: |
+          echo "Final result: ${RES-0}"
+          exit "${RES-0}"
+
+  version:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require exact master ref
+        run: test "$GITHUB_REF" = refs/heads/master
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -29,7 +202,10 @@ jobs:
         run: git tag --list "srt-v*" | bash packaging/check-release-version.sh "$CERALIVE_SRT_VERSION"
 
   build:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
     needs: version
+    permissions:
+      contents: read
     strategy:
       matrix:
         include:
@@ -132,14 +308,20 @@ jobs:
           path: dist/*.deb
 
   publish:
-    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
+    needs: [version, build, package, check_abi]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
-          path: dist
+          name: libsrt1.5-ceralive-amd64
+          path: dist/amd64
+      - uses: actions/download-artifact@v8
+        with:
+          name: libsrt1.5-ceralive-arm64
+          path: dist/arm64
       - uses: softprops/action-gh-release@v3
         with:
           tag_name: srt-v${{ inputs.version }}
