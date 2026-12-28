@@ -8,6 +8,8 @@ on:
       - 'CMakeLists.txt'
       - 'srtcore/**'
       - '.github/workflows/runtime-package.yml'
+      - '.github/workflows/publish-release.yml'
+      - '.github/workflows/abi.yml'
   pull_request:
     branches: [master]
     paths:
@@ -15,6 +17,8 @@ on:
       - 'CMakeLists.txt'
       - 'srtcore/**'
       - '.github/workflows/runtime-package.yml'
+      - '.github/workflows/publish-release.yml'
+      - '.github/workflows/abi.yml'
 
 permissions:
   contents: read
@@ -45,6 +49,7 @@ jobs:
             -w /src \
             debian:bookworm \
             bash -lc '
+              set -e
               apt-get update -qq
               DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
                 build-essential ccache cmake dpkg-dev libgnutls28-dev pkg-config
@@ -53,9 +58,9 @@ jobs:
               trap "ccache --show-stats" EXIT
               CMAKE_C_COMPILER_LAUNCHER=ccache \
                 CMAKE_CXX_COMPILER_LAUNCHER=ccache \
-              packaging/build-deb.sh
+              CERALIVE_SRT_VERSION=1.5.7+ceralive.0~ci packaging/build-deb.sh
               packaging/package-contract.sh
-              packaging/verify-runtime-replacement.sh dist/libsrt1.5-ceralive_1.5.6+ceralive.1_amd64.deb
+              packaging/verify-runtime-replacement.sh dist/libsrt1.5-ceralive_1.5.7+ceralive.0~ci_amd64.deb
             '
       - name: Save ccache
         if: ${{ success() && github.event_name != 'pull_request' }}

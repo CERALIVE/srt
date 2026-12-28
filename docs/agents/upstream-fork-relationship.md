@@ -18,7 +18,7 @@ marked as CERALIVE additions.
 
 | Branch | Base | Purpose |
 |--------|------|---------|
-| `master` | Haivision v1.5.6 + CeraLive runtime changes | The maintained CeraLive runtime line and source of released device packages |
+| `master` | Haivision v1.5.7 + CeraLive runtime changes | The maintained CeraLive runtime line and source of released device packages |
 
 `reorderfreeze-1.5.5` is neither a branch nor a tag in CERALIVE/srt or
 Haivision/srt; do not use it as a checkout base. The CeraLive line was reset at
@@ -32,11 +32,10 @@ reorder-tolerance freeze, periodic-NAK disable, or the
 This branch merges Haivision **v1.5.7** (`899348d`) as a true merge, retaining
 `SRTO_REORDERFREEZE = 120` and deterministic socket teardown. It brings upstream
 handshake, ACK, DROPREQ, FEC, bonding and sample-tool hardening. The published
-package remains `1.5.6+ceralive.1` until the separate release cutover; this source
-sync does not advance the ABI baseline below.
+package is `1.5.7+ceralive.2`.
 
 `.github/workflows/abi.yml` compares proposed builds with the immutable
-`srt-v1.5.6+ceralive.1` tag: the latest shipped CeraLive source release. This
+`srt-v1.5.7+ceralive.2` tag: the latest shipped CeraLive source release. This
 tests compatibility against the ABI that device consumers actually received,
 without depending on a fork-external or absent ref. Advance this baseline only
 after the next CeraLive runtime release is published.

@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  SRT_BASE: srt-v1.5.6+ceralive.1
+  SRT_BASE: srt-v1.5.7+ceralive.2
 
 jobs:
   build_pr:

@@ -4,19 +4,32 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Debian package version
+        description: New Debian package version (X.Y.Z+ceralive.N)
         required: true
-        default: 1.5.6+ceralive.1
+        type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Require a version newer than all CeraLive releases
+        shell: bash
+        env:
+          CERALIVE_SRT_VERSION: ${{ inputs.version }}
+        run: git tag --list "srt-v*" | bash packaging/check-release-version.sh "$CERALIVE_SRT_VERSION"
+
   build:
+    needs: version
     strategy:
       matrix:
         include:

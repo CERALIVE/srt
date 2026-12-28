@@ -13,9 +13,8 @@ upstream **v1.5.7** (`899348d`, KMREQ and encryption-state validation, ACK and D
 validation, FEC bounds, bonding BACKUP lifetime safety, and sample-tool path
 validation). All CeraLive patches below are retained. That sync ships as the
 `1.5.7+ceralive.2` release described under [Releases](#releases) below; the immutable
-ABI comparison baseline used by `.github/workflows/abi.yml` stays at
-`srt-v1.5.6+ceralive.1` (the previously shipped release) and is advanced deliberately,
-one release behind, never in the same change that cuts a release.
+ABI comparison baseline used by `.github/workflows/abi.yml` is
+`srt-v1.5.7+ceralive.2`. Advance it only after a new runtime has shipped.
 
 The functional CeraLive changes to the C/C++ source are the three socket options
 (`SRTO_REORDERFREEZE = 120`, `SRTO_PERIODICNAKGATE = 119`, `SRTO_SRTLAPATCHES = 118`),
@@ -169,7 +168,7 @@ Ordering is unaffected — `dpkg --compare-versions 1.5.7+ceralive.2 gt
   `libsrt1.5-ceralive_1.5.7+ceralive.2_{arm64,amd64}.deb`.
 - **ABI:** additive only. Three new `SRT_SOCKOPT` enumerators and one new
   `CSrtConfig` field; no existing symbol, struct layout, or option number changed.
-  SONAME stays `libsrt.so.1.5`. `abi.yml` compares against the previous release
+  SONAME stays `libsrt.so.1.5`. At release time, `abi.yml` compared against
   `srt-v1.5.6+ceralive.1`.
 
 **Socket options — exact numbers and semantics.**
@@ -224,8 +223,7 @@ BACKUP lifetime safety, and sample-tool path validation.
 ### 1.5.6+ceralive.1 — previous release
 
 Haivision base v1.5.6. `SRTO_REORDERFREEZE = 120` and the deterministic
-socket-teardown fix (sections 1 and 4 above). Remains the immutable `abi.yml`
-comparison baseline.
+socket-teardown fix (sections 1 and 4 above).
 
 ---
 

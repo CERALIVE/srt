@@ -211,7 +211,7 @@ By contributing code to the SRT project, you agree to license your contribution 
 This branch includes upstream **v1.5.7** security hardening while retaining the fork's
 opt-in reorder freeze and deterministic socket teardown. See
 [CeraLive Patch Set](docs/CERALIVE-PATCHES.md). The published runtime package and ABI
-reference remain `srt-v1.5.6+ceralive.1` until the separate release cutover.
+reference are `1.5.7+ceralive.2` and `srt-v1.5.7+ceralive.2`, respectively.
 
 - [Release notes](https://github.com/Haivision/srt/releases)
 - [SRT versioning](./docs/dev/developers-guide.md#versioning)
