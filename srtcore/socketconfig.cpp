@@ -462,7 +462,7 @@ struct CSrtConfigSetter<SRTO_PBKEYLEN>
         using namespace srt_logging;
 #ifdef SRT_ENABLE_ENCRYPTION
         const int v    = cast_optval<int>(optval, optlen);
-        int const allowed[4] = {
+        static int const allowed[4] = {
             0,  // Default value, if this results for initiator, defaults to 16. See below.
             16, // AES-128
             24, // AES-192
@@ -555,7 +555,10 @@ struct CSrtConfigSetter<SRTO_LOSSMAXTTL>
 {
     static void set(CSrtConfig& co, const void* optval, int optlen)
     {
-        co.iMaxReorderTolerance = cast_optval<int>(optval, optlen);
+        const int val = cast_optval<int>(optval, optlen);
+        if (val < 0)
+            throw CUDTException(MJ_NOTSUP, MN_INVAL, 0);
+        co.iMaxReorderTolerance = val;
     }
 };
 
@@ -620,9 +623,11 @@ struct CSrtConfigSetter<SRTO_CONGESTION>
         std::string val;
         val.assign((const char*)optval, optlen);
 
-        // Translate alias
-        if (val == "vod")
-            val = "file";
+        if (val.empty())
+        {
+            // Empty string is tolerated and defaults to live.
+            val = "live";
+        }
 
         bool res = SrtCongestion::exists(val);
         if (!res)
@@ -829,7 +834,16 @@ struct CSrtConfigSetter<SRTO_IPV6ONLY>
 {
     static void set(CSrtConfig& co, const void* optval, int optlen)
     {
-        co.iIpV6Only = cast_optval<int>(optval, optlen);
+        int val =  cast_optval<int>(optval, optlen);
+
+        // Allowed is only:
+        // 0: both 4 and 6
+        // 1: 6 only
+        // -1: undecided (not allowed when binding a socket to IPv6-ANY address).
+        if (val < -1 || val > 1)
+            throw CUDTException(MJ_SETUP, MN_INVAL);
+
+        co.iIpV6Only = val;
     }
 };
 
@@ -840,6 +854,17 @@ struct CSrtConfigSetter<SRTO_PACKETFILTER>
     {
         using namespace srt_logging;
         std::string arg((const char*)optval, optlen);
+
+        // Blindly accept and ignore the current value
+        if (arg == co.sPacketFilterConfig.str())
+            return; // Same configuration, ignore.
+        if (optlen == 0)
+        {
+            // Reset to default, always accepted
+            co.sPacketFilterConfig.set((const char*)optval, optlen);
+            return;
+        }
+
         // Parse the configuration string prematurely
         SrtFilterConfig fc;
         PacketFilter::Factory* fax = 0;
@@ -858,12 +883,21 @@ struct CSrtConfigSetter<SRTO_PACKETFILTER>
             throw CUDTException(MJ_NOTSUP, MN_INVAL, 0);
         }
 
-        size_t efc_max_payload_size = SRT_LIVE_MAX_PLSIZE - fc.extra_size;
+        const size_t authtag              = co.configuredAuthTagSize();
+        const size_t efc_max_payload_size = CSrtConfig::maxLivePayloadSize(fc.extra_size, authtag);
+        if (efc_max_payload_size == 0)
+        {
+            LOGC(aclog.Error,
+                 log << "SRTO_PACKETFILTER: filter-required extra " << fc.extra_size << " bytes and " << authtag
+                     << " bytes of AES-GCM tag leave no room for payload");
+            throw CUDTException(MJ_NOTSUP, MN_INVAL, 0);
+        }
+
         if (co.zExpPayloadSize > efc_max_payload_size)
         {
             LOGC(aclog.Warn,
-                 log << "Due to filter-required extra " << fc.extra_size << " bytes, SRTO_PAYLOADSIZE fixed to "
-                     << efc_max_payload_size << " bytes");
+                 log << "Due to filter-required extra " << fc.extra_size << " bytes and " << authtag
+                     << " bytes of AES-GCM tag, SRTO_PAYLOADSIZE fixed to " << efc_max_payload_size << " bytes");
             co.zExpPayloadSize = efc_max_payload_size;
         }
 
@@ -944,13 +978,44 @@ struct CSrtConfigSetter<SRTO_CRYPTOMODE>
             LOGC(aclog.Error, log << "Enable TSBPD to use AES GCM.");
             throw CUDTException(MJ_NOTSUP, MN_INVAL, 0);
         }
+        size_t max_payload_size = 0;
+        if (val == CSrtConfig::CIPHER_MODE_AES_GCM)
+        {
+            size_t filter_extra = 0;
+            if (!co.configuredFilterExtraSize((filter_extra)))
+            {
+                LOGC(aclog.Error, log << "SRTO_CRYPTOMODE: IPE: failing filter configuration installed");
+                throw CUDTException(MJ_NOTSUP, MN_INVAL, 0);
+            }
 
-        co.iCryptoMode = val;
+            max_payload_size = CSrtConfig::maxLivePayloadSize(filter_extra, HAICRYPT_AUTHTAG_MAX);
+            if (max_payload_size == 0)
+            {
+                LOGC(aclog.Error,
+                     log << "SRTO_CRYPTOMODE: AES-GCM tag and filter-required extra " << filter_extra
+                         << " bytes leave no room for payload");
+                throw CUDTException(MJ_NOTSUP, MN_INVAL, 0);
+            }
+        }
+
+
+        if (max_payload_size && co.zExpPayloadSize > max_payload_size)
+        {
+            LOGC(aclog.Warn,
+                 log << "Due to " << HAICRYPT_AUTHTAG_MAX << " bytes of AES-GCM tag and packet filter header, "
+                     << "SRTO_PAYLOADSIZE fixed to " << max_payload_size << " bytes");
+            co.zExpPayloadSize = max_payload_size;
+        }
 #else
-        LOGC(aclog.Error, log << "SRT was built without crypto module.");
-        throw CUDTException(MJ_NOTSUP, MN_INVAL, 0);
+        // With no encryption you can always set the default value.
+        if (val != CIPHER_MODE_AUTO)
+        {
+            LOGC(aclog.Error, log << "Encryption not enabled at compile time.");
+            throw CUDTException(MJ_NOTSUP, MN_INVAL, 0);
+        }
 #endif
 
+        co.iCryptoMode = val;
     }
 };
 #endif
@@ -1034,40 +1099,37 @@ int CSrtConfig::set(SRT_SOCKOPT optName, const void* optval, int optlen)
     return dispatchSet(optName, *this, optval, optlen);
 }
 
-bool CSrtConfig::payloadSizeFits(size_t val, int /*ip_family*/, std::string& w_errmsg) ATR_NOTHROW
+bool CSrtConfig::configuredFilterExtraSize(size_t& w_extra) const
 {
-    if (!this->sPacketFilterConfig.empty())
-    {
-        // This means that the filter might have been installed before,
-        // and the fix to the maximum payload size was already applied.
-        // This needs to be checked now.
-        SrtFilterConfig fc;
-        if (!ParseFilterConfig(this->sPacketFilterConfig.str(), fc))
-        {
-            // Break silently. This should not happen
-            w_errmsg = "SRTO_PAYLOADSIZE: IPE: failing filter configuration installed";
-            return false;
-        }
+    w_extra = 0;
+    if (sPacketFilterConfig.empty())
+        return true;
 
-        const size_t efc_max_payload_size = SRT_LIVE_MAX_PLSIZE - fc.extra_size;
-        if (size_t(val) > efc_max_payload_size)
-        {
-            std::ostringstream log;
-            log << "SRTO_PAYLOADSIZE: value exceeds " << SRT_LIVE_MAX_PLSIZE << " bytes decreased by " << fc.extra_size
-                << " required for packet filter header";
-            w_errmsg = log.str();
-            return false;
-        }
+    SrtFilterConfig fc;
+    if (!ParseFilterConfig(sPacketFilterConfig.str(), (fc)))
+        return false;
+
+    w_extra = fc.extra_size;
+    return true;
+}
+
+bool CSrtConfig::payloadSizeFits(size_t val, int ip_family, std::string& w_errmsg) ATR_NOTHROW
+{
+    size_t filter_extra = 0;
+    if (!configuredFilterExtraSize((filter_extra)))
+    {
+        // Break silently. This should not happen
+        w_errmsg = "SRTO_PAYLOADSIZE: IPE: failing filter configuration installed";
+        return false;
     }
 
     // Not checking AUTO to allow default 1456 bytes.
-    if ((this->iCryptoMode == CSrtConfig::CIPHER_MODE_AES_GCM)
-            && (val > (SRT_LIVE_MAX_PLSIZE - HAICRYPT_AUTHTAG_MAX)))
+    const size_t authtag = configuredAuthTagSize();
+    if (val > maxLivePayloadSize(filter_extra, authtag, ip_family))
     {
         std::ostringstream log;
-        log << "SRTO_PAYLOADSIZE: value exceeds " << SRT_LIVE_MAX_PLSIZE
-            << " bytes decreased by " << HAICRYPT_AUTHTAG_MAX
-            << " required for AES-GCM.";
+        log << "SRTO_PAYLOADSIZE: value exceeds " << SRT_LIVE_MAX_PLSIZE << " bytes decreased by " << filter_extra
+            << " required for packet filter header and " << authtag << " required for AES-GCM";
         w_errmsg = log.str();
         return false;
     }

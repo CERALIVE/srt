@@ -4,6 +4,8 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <atomic>
+#include <cstring>
 #include <gtest/gtest.h>
 #include "test_env.h"
 
@@ -82,7 +84,7 @@ protected:
         m_sa.sin_family = AF_INET;
         m_sa.sin_addr.s_addr = INADDR_ANY;
         m_udp_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-        ASSERT_NE(m_udp_sock, -1);
+        ASSERT_NE(m_udp_sock, -1) << "Failed to create UDP socket - test abandoned";
 
         // Find unused a port not used by any other service.
         // Otherwise srt_connect may actually connect.
@@ -174,8 +176,13 @@ TEST_F(TestConnectionTimeout, Nonblocking) {
         SRTSOCKET write[2];
 
         const int epoll_timeout_ms = connection_timeout_ms + 80;
+        const auto wait_start = chrono::steady_clock::now();
         const int epoll_result     = srt_epoll_wait(pollid, read, &rlen, write, &wlen, epoll_timeout_ms, 0, 0, 0, 0);
         EXPECT_EQ(epoll_result, 2);
+        const auto wait_end = chrono::steady_clock::now();
+        const auto wait_ms = chrono::duration_cast<chrono::milliseconds>(wait_end - wait_start).count();
+        EXPECT_LE(wait_ms, connection_timeout_ms + 80) << "Epoll wait was: " << wait_ms;
+        EXPECT_GE(wait_ms, connection_timeout_ms - 80) << "Epoll wait was: " << wait_ms;
         if (epoll_result == 2)
         {
             EXPECT_EQ(rlen, 1);
@@ -198,6 +205,11 @@ TEST_F(TestConnectionTimeout, Nonblocking) {
             EXPECT_GE(delta_ms, connection_timeout_ms - 80) << "Timeout callback was: " << delta_ms;
         }
     }
+
+    // A failed non-blocking connection is reported as broken,
+    // and the reason remains available until the socket is closed.
+    EXPECT_EQ(srt_getsockstate(client_sock), SRTS_BROKEN);
+    EXPECT_EQ(srt_getrejectreason(client_sock), SRT_REJ_TIMEOUT);
 
     EXPECT_EQ(srt_epoll_remove_usock(pollid, client_sock), SRT_SUCCESS);
     EXPECT_EQ(srt_close(client_sock), SRT_SUCCESS);
@@ -463,4 +475,237 @@ TEST(TestConnectionAPI, Listen)
     EXPECT_EQ(listen_stat3, -1);
 
     srt_cleanup();
+}
+
+TEST(TestConnectionAPI, AcceptBondCloseListener)
+{
+    using namespace std::chrono;
+    using namespace srt;
+
+    srt::TestInit test_init;
+
+    const SRTSOCKET caller_sock = srt_create_socket();
+    const SRTSOCKET listener_sock = srt_create_socket();
+
+    const int eidl = srt_epoll_create();
+    const int ev_acp = SRT_EPOLL_IN | SRT_EPOLL_ERR;
+    srt_epoll_add_usock(eidl, listener_sock, &ev_acp);
+
+    sockaddr_any sa = srt::CreateAddr("localhost", 5555, AF_INET);
+
+    ASSERT_NE(srt_bind(listener_sock, sa.get(), sa.size()), -1);
+    ASSERT_NE(srt_listen(listener_sock, 1), -1);
+
+    // Set non-blocking mode so that you can wait for readiness
+    bool no = false;
+    srt_setsockflag(caller_sock, SRTO_RCVSYN, &no, sizeof no);
+    //srt_setsockflag(listener_sock, SRTO_RCVSYN, &no, sizeof no);
+
+    srt_connect(caller_sock, sa.get(), sa.size());
+
+    SRT_EPOLL_EVENT ready[2];
+    int nready = srt_epoll_uwait(eidl, ready, 2, 1000); // Wait 1s
+    EXPECT_EQ(nready, 1);
+    EXPECT_EQ(ready[0].fd, listener_sock);
+    // EXPECT_EQ(ready[0].events, SRT_EPOLL_IN);
+
+    SRTSOCKET listeners [] = { listener_sock };
+
+    // Close the listener socket just before you accept
+    srt_close(listener_sock);
+    SRTSOCKET acp = srt_accept_bond(listeners, 1, 4000);
+    int syserr;
+    int err = srt_getlasterror(&syserr);
+    EXPECT_EQ(acp, SRT_INVALID_SOCK);
+
+    // Any of these 3 errors may occur, depending on the thread layout:
+    // - EINVSOCK: the listener socket can't be dispatched
+    // - ESCLOSED: the listener socket could be dispatched, but was closed in the meantime
+    // - EASYNCRCV: the listener socket was ok and it was possible to reach out to it
+    //              accepted queue, but it was already cleared due to closing the listener socket
+    EXPECT_TRUE(err == SRT_ESCLOSED || err == SRT_EINVSOCK || err == SRT_EASYNCRCV)
+        << "... -> err=" << err << ": " << srt_strerror(err, 0);
+
+    cout << "Actual error code: " << err << ": " << srt_strerror(err, 0) << endl;
+
+    srt_close(caller_sock);
+    srt_epoll_release(eidl);
+}
+
+// Issue #3379: srt_cleanup() must not wait for the 1 second grace period
+// that the GC applies to closed sockets.
+TEST(TestConnectionAPI, FastCleanupAfterClose)
+{
+    using namespace std::chrono;
+
+    ASSERT_GE(srt_startup(), 0);
+
+    const SRTSOCKET s = srt_create_socket();
+    ASSERT_NE(s, SRT_INVALID_SOCK);
+    EXPECT_NE(srt_close(s), SRT_ERROR);
+
+    const steady_clock::time_point start = steady_clock::now();
+    EXPECT_NE(srt_cleanup(), SRT_ERROR);
+    const auto elapsed_ms = duration_cast<milliseconds>(steady_clock::now() - start).count();
+
+    EXPECT_LT(elapsed_ms, 500);
+}
+
+// Issue #2771: the CONCLUSION response from the listener side gets lost, so the
+// caller repeats the CONCLUSION request to @0. The accepted socket must respond
+// again with its own ID, regardless of whether the listener socket is still open
+// (dispatched by the listener) or already closed (dispatched directly to the
+// accepted socket by the receiver queue).
+
+namespace
+{
+
+// Offsets in the UDP payload: 16 bytes of the SRT header, then handshake fields.
+const int HS_OFFSET_REQTYPE = 16 + 5*4;
+const int HS_OFFSET_SOCKID = 16 + 6*4;
+
+uint32_t ReadNet32(const char* p)
+{
+    uint32_t v;
+    memcpy(&v, p, sizeof v);
+    return ntohl(v);
+}
+
+bool IsConclusionHS(const char* data, int size)
+{
+    if (size < HS_OFFSET_SOCKID + 4)
+        return false;
+    // Control packet (bit 31) of type 0 (UMSG_HANDSHAKE) and request type URQ_CONCLUSION (-1).
+    return (ReadNet32(data) & 0xFFFF0000) == 0x80000000 && ReadNet32(data + HS_OFFSET_REQTYPE) == 0xFFFFFFFF;
+}
+
+struct LostConclusionParam
+{
+    bool close_listener;
+    int ndrop;
+};
+
+std::ostream& operator<<(std::ostream& os, const LostConclusionParam& p)
+{
+    return os << (p.close_listener ? "closed" : "open") << "-listener drop=" << p.ndrop;
+}
+
+}
+
+class TestLostConclusionResponse: public ::testing::TestWithParam<LostConclusionParam>
+{
+};
+
+TEST_P(TestLostConclusionResponse, Repeated)
+{
+    using namespace std::chrono;
+    srt::TestInit srtinit;
+
+    const int LISTEN_PORT = 5000, RELAY_PORT = 5555;
+    const LostConclusionParam param = GetParam();
+
+    std::atomic<int> dropped(0);
+    srt::LinkBreaker relay(RELAY_PORT, LISTEN_PORT);
+    relay.filter = [&](char* data, int size, bool to_caller) {
+        if (to_caller && IsConclusionHS(data, size) && dropped < param.ndrop)
+        {
+            ++dropped;
+            return false;
+        }
+        return true;
+    };
+    ASSERT_TRUE(relay.start());
+
+    SRTSOCKET listener = srt_create_socket();
+    srt::sockaddr_any lsa = srt::CreateAddr("127.0.0.1", LISTEN_PORT, AF_INET);
+    ASSERT_NE(srt_bind(listener, lsa.get(), lsa.size()), SRT_ERROR);
+    ASSERT_NE(srt_listen(listener, 1), SRT_ERROR);
+
+    SRTSOCKET caller = srt_create_socket();
+    // Each lost response costs up to ~1s of repeating, so the default 3s
+    // timeout leaves no margin on slow machines.
+    const int conn_timeout_ms = 10000;
+    ASSERT_NE(srt_setsockflag(caller, SRTO_CONNTIMEO, &conn_timeout_ms, sizeof conn_timeout_ms), SRT_ERROR);
+    srt::sockaddr_any csa = srt::CreateAddr("127.0.0.1", RELAY_PORT, AF_INET);
+    std::string connect_error;
+    std::future<int> connected = std::async(std::launch::async, [&] {
+        int st = srt_connect(caller, csa.get(), csa.size());
+        if (st == SRT_ERROR)
+            connect_error = std::string(srt_getlasterror_str()) + " reject: " + srt_rejectreason_str(srt_getrejectreason(caller));
+        return st;
+    });
+
+    SRTSOCKET accepted = srt_accept(listener, NULL, NULL);
+    ASSERT_NE(accepted, SRT_INVALID_SOCK);
+    if (param.close_listener)
+        srt_close(listener);
+
+    ASSERT_NE(connected.get(), SRT_ERROR) << connect_error;
+    EXPECT_EQ(dropped, param.ndrop);
+
+    const int timeout_ms = 5000;
+    srt_setsockflag(accepted, SRTO_RCVTIMEO, &timeout_ms, sizeof timeout_ms);
+    srt_setsockflag(caller, SRTO_RCVTIMEO, &timeout_ms, sizeof timeout_ms);
+
+    // Data must reach the accepted socket, so the caller must have recorded its ID.
+    char buf[1500];
+    const char msg[] = "caller-to-accepted";
+    EXPECT_EQ(srt_sendmsg(caller, msg, sizeof msg, -1, true), (int)sizeof msg);
+    EXPECT_EQ(srt_recvmsg(accepted, buf, sizeof buf), (int)sizeof msg) << srt_getlasterror_str();
+
+    const char msg2[] = "accepted-to-caller";
+    EXPECT_EQ(srt_sendmsg(accepted, msg2, sizeof msg2, -1, true), (int)sizeof msg2);
+    EXPECT_EQ(srt_recvmsg(caller, buf, sizeof buf), (int)sizeof msg2) << srt_getlasterror_str();
+
+    srt_close(caller);
+    srt_close(accepted);
+    if (!param.close_listener)
+        srt_close(listener);
+    relay.finish();
+}
+
+// The blocking caller repeats the request once per second, and immediately after
+// receiving a KEEPALIVE. Dropping 3 responses makes the repeating take longer
+// than 1s, so that the KEEPALIVE from the accepted socket is received in the
+// meantime.
+INSTANTIATE_TEST_SUITE_P(Handshake, TestLostConclusionResponse,
+        ::testing::Values(
+            LostConclusionParam {false, 1},
+            LostConclusionParam {true, 1},
+            LostConclusionParam {true, 3}));
+
+// A CONCLUSION response that carries the caller's own socket ID (as sent by
+// listeners affected by #2771) must be rejected rather than end up in a
+// connection that can't deliver data.
+TEST(TestConnectionAPI, ConclusionResponseWithOwnID)
+{
+    srt::TestInit srtinit;
+
+    const int LISTEN_PORT = 5000, RELAY_PORT = 5555;
+
+    srt::LinkBreaker relay(RELAY_PORT, LISTEN_PORT);
+    relay.filter = [](char* data, int size, bool to_caller) {
+        if (to_caller && IsConclusionHS(data, size))
+        {
+            // Put the destination socket ID from the header as the handshake's socket ID.
+            memcpy(data + HS_OFFSET_SOCKID, data + 12, 4);
+        }
+        return true;
+    };
+    ASSERT_TRUE(relay.start());
+
+    SRTSOCKET listener = srt_create_socket();
+    srt::sockaddr_any lsa = srt::CreateAddr("127.0.0.1", LISTEN_PORT, AF_INET);
+    ASSERT_NE(srt_bind(listener, lsa.get(), lsa.size()), SRT_ERROR);
+    ASSERT_NE(srt_listen(listener, 1), SRT_ERROR);
+
+    SRTSOCKET caller = srt_create_socket();
+    srt::sockaddr_any csa = srt::CreateAddr("127.0.0.1", RELAY_PORT, AF_INET);
+    EXPECT_EQ(srt_connect(caller, csa.get(), csa.size()), SRT_ERROR);
+    EXPECT_EQ(srt_getlasterror(NULL), SRT_ECONNREJ);
+    EXPECT_EQ(srt_getrejectreason(caller), SRT_REJ_ROGUE);
+
+    srt_close(caller);
+    srt_close(listener);
+    relay.finish();
 }

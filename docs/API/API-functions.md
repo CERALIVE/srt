@@ -242,6 +242,10 @@ global data, and starts the SRT GC thread. If this function isn't explicitly
 called, it will be called automatically when creating the first socket. However,
 relying on this behavior is strongly discouraged.
 
+The startup/cleanup calls are counted, so they can be nested (for example, when
+several independent libraries in the same process use SRT). See
+[`srt_cleanup`](#srt_cleanup) for details.
+
 |      Returns                  |                                                                 |
 |:----------------------------- |:--------------------------------------------------------------- |
 |         0                     | Successfully run, or already started                            |
@@ -264,23 +268,48 @@ relying on this behavior is strongly discouraged.
 int srt_cleanup(void);
 ```
 
-This function cleans up all global SRT resources and shall be called just before
-exiting the application that uses the SRT library. This cleanup function will still
-be called from the C++ global destructor, if not called by the application, although
-relying on this behavior is strongly discouraged.
+This function closes all remaining SRT sockets, stops the SRT internal threads,
+and releases all global SRT resources. It should be called when the application
+no longer uses SRT, preferably before returning from `main()` (or, for a library
+that uses SRT, before that library is unloaded). If the application doesn't call
+it, a reduced cleanup is still done by the C++ global destructor of the SRT
+library.
 
 **IMPORTANT NOTES**:
 
-1. This function must be called from within `main()`, preferably at the end.
-Calling it from any C++ global destructor is pointless, as SRT does it by
-itself. But relying on it is strongly discouraged - at best only if you are
-completely certain that all resources in the application are maintained in the
-strict creation-destruction order, including threads. If this condition isn't
-satisfied, then the behavior of the cleanup outside of `main()` is undefined.
+1. The startup/cleanup calls have an instance counter. If you call
+[`srt_startup`](#srt_startup) multiple times, call `srt_cleanup` the same
+number of times. Only the last call does the actual cleanup.
 
-2. The startup/cleanup calls have an instance counter.  This means that if you
-call [`srt_startup`](#srt_startup) multiple times, you need to call the
-`srt_cleanup` function exactly the same number of times.
+2. Calling `srt_cleanup` before `main()` returns is strongly recommended,
+as this is the only way how all SRT sockets can be gracefully closed and
+all used resources cleanly reclaimed.
+
+3. Calling `srt_cleanup` after `main()` returns (e. g. in a C++ global
+destructor or a cleanup handler registered in `atexit`) is pointless - in this
+case it will behave identically as the SRT global destructor, which will still
+be called anyway: All sockets will be closed forcefully (no linger or shutdown
+message taken into account) and on some platforms the allocated resources that
+are shared between threads will be left to leak and get reclaimed by the system
+directly.
+
+**NOTES ON SPECIFIC PLATFORMS**:
+
+1. On Windows, when SRT is used from a DLL (directly or through another library),
+returning from `main()` calls `ExitProcess()`, which terminates all threads,
+including the SRT internal threads, before the static destructors and `atexit`
+handlers of the DLLs are executed. SRT detects this situation, and in this case
+`srt_cleanup` (and the automatic cleanup) does nothing at all: all resources
+are left to the operating system, which releases them when the process exits.
+Note that the sockets are then not closed gracefully, so if this matters, call
+`srt_cleanup` (or close the sockets) before returning from `main()` or before
+unloading the DLL.
+
+2. After `fork()`, only the calling thread exists in the child process, so
+the SRT internal state may be left half-updated. SRT therefore does the same
+forced cleanup in the child process: all sockets inherited from the parent are
+deleted without graceful closing. If your application uses `fork()`, it is
+strongly recommended that you call it before creating any SRT socket.
 
 |      Returns                  |                                                                 |
 |:----------------------------- |:--------------------------------------------------------------- |
@@ -520,9 +549,9 @@ Gets the current status of the socket. Possible states are:
 | <a name="SRTS_INIT">`SRTS_INIT`</a>             | Created, but not bound.                                           |
 | <a name="SRTS_OPENED">`SRTS_OPENED`</a>         | Created and bound, but not in use yet.                            |
 | <a name="SRTS_LISTENING">`SRTS_LISTENING`</a>   | Socket is in listening state.                                     |
-| <a name="SRTS_CONNECTING">`SRTS_CONNECTING`</a> | The connect operation was initiated, but not yet finished. This may also mean that it has timed out; <br/> you can only know that after getting a socket error report from [`srt_epoll_wait`](#srt_epoll_wait). In blocking mode <br/> it's not possible because [`srt_connect`](#srt_connect) does not return until the socket is connected or failed due <br/> to timeout or interrupted call.  |
+| <a name="SRTS_CONNECTING">`SRTS_CONNECTING`</a> | The connect operation was initiated, but not yet finished. In blocking mode it's not possible to observe <br/> this state because [`srt_connect`](#srt_connect) does not return until the socket is connected or failed due <br/> to timeout or interrupted call.  |
 | <a name="SRTS_CONNECTED">`SRTS_CONNECTED`</a>   | The socket is connected and ready for transmission.               |
-| <a name="SRTS_BROKEN">`SRTS_BROKEN`</a>         | The socket was connected, but the connection was broken.          |
+| <a name="SRTS_BROKEN">`SRTS_BROKEN`</a>         | The socket was connected, but the connection was broken, or a connection attempt in non-blocking <br/> mode has failed (rejected or timed out; see [`srt_getrejectreason`](#srt_getrejectreason)). |
 | <a name="SRTS_CLOSING">`SRTS_CLOSING`</a>       | The socket may still be open and active, but closing is requested, so no further operations will <br/> be accepted (active operations will be completed before closing) |
 | <a name="SRTS_CLOSED">`SRTS_CLOSED`</a>         | The socket has been closed, but not yet removed by the GC thread. |
 | <a name="SRTS_NONEXIST">`SRTS_NONEXIST`</a>     | The specified number does not correspond to a valid socket.       |
@@ -744,6 +773,8 @@ calling this function.
 | [`SRT_EINVSOCK`](#srt_einvsock)   | Any socket in `listeners` designates no valid socket ID. Can also mean *Internal Error* when <br/> an error occurred while creating an accepted socket (:warning: &nbsp; **BUG?**) |
 | [`SRT_ENOLISTEN`](#srt_enolisten) | Any socket in `listeners` is not set up as a listener ([`srt_listen`](#srt_listen) not called, or the listener socket <br/> has already been closed)  |
 | [`SRT_ETIMEOUT`](#srt_etimeout)   | No connection reported on any listener socket as the timeout has been reached. This error is only <br/> reported when `msTimeOut` is not -1  |
+| [`SRT_ESCLOSED`](#srt_esclosed)   | Any of the listeners[] sockets has been closed while the function was blocking the call  |
+| [`SRT_EASYNCRCV`](#srt_easyncrcv) | Any of the listeners[] sockets was underway for being closed and its accept queue was cleared in the meantime |
 | <img width=240px height=1px/>     | <img width=710px height=1px/>                      |
 
 
@@ -903,8 +934,11 @@ errors are "late" failures and can only be reported in blocking mode.
 
 In non-blocking mode, a successful connection can be recognized by the
 `SRT_EPOLL_OUT` epoll event flag and a "late" failure by the `SRT_EPOLL_ERR`
-flag. Note that the socket state in the case of a failed connection remains
-`SRTS_CONNECTING` in that case.
+flag. Note that the socket state in the case of a failed connection is
+`SRTS_BROKEN` in non-blocking mode, so the socket can't be used for connecting
+again and should be closed. In blocking mode the socket state after a failed
+connection returns to `SRTS_OPENED`, so the socket can be reused for another
+connection attempt (not recommended).
 
 In the case of "late" failures you can additionally call
 [`srt_getrejectreason`](#srt_getrejectreason) to get detailed error
@@ -1035,7 +1069,8 @@ It is guaranteed to be called when a socket is in non-blocking mode, or when you
 use a group.
 
 Note the callback must be set before starting the connection procedure,
-i.e. before `srt_connect`, `srt_connect_bind`, etc. is called.
+i.e. before `srt_connect`, `srt_connect_bind`, etc. is called. The callback
+is called at most once per failed connection attempt of a socket.
 
 This function is mainly intended to be used with group connections. Note that even
 if you use a group connection in blocking mode, after the group is considered

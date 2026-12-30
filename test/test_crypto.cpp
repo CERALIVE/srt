@@ -35,6 +35,97 @@ TEST(CryptoKMRSP, RejectsMalformedLengths)
     EXPECT_EQ(crypt.processSrtMsg_KMRSP(garbage.data(), 0, srtv, false), srt::SRT_CMD_NONE);
 }
 
+namespace
+{
+// Initialize as the sender (initiator) with a passphrase. Unidirectional is HSv4.
+void InitCryptoSender(srt::CCryptoControl& w_crypt, bool bidirectional)
+{
+    using namespace srt;
+
+    const std::string pwd = "abcdefghijk";
+    CSrtConfig cfg;
+    memset(&cfg.CryptoSecret, 0, sizeof(cfg.CryptoSecret));
+    cfg.CryptoSecret.typ = HAICRYPT_SECTYP_PASSPHRASE;
+    cfg.CryptoSecret.len = pwd.size();
+    memcpy((cfg.CryptoSecret.str), pwd.c_str(), pwd.size());
+    w_crypt.setCryptoSecret(cfg.CryptoSecret);
+    w_crypt.setCryptoKeylen(16);
+    cfg.iCryptoMode = CSrtConfig::CIPHER_MODE_AES_CTR;
+
+    ASSERT_TRUE(w_crypt.init(HSD_INITIATOR, cfg, bidirectional, false));
+    ASSERT_EQ(w_crypt.m_SndKmState, SRT_KM_S_SECURING);
+}
+}
+
+// HSv4 initial key exchange: KMREQ is repeated regardless of the number
+// of attempts, until the timeout, after which it's no longer sent.
+TEST(CryptoLegacyKmx, TimeoutStopsRetransmission)
+{
+    using namespace srt;
+
+    CCryptoControl crypt(0);
+    InitCryptoSender((crypt), false);
+    ASSERT_TRUE(crypt.isLegacyKmxPending());
+
+    const sync::steady_clock::duration timeout = sync::milliseconds_from(100);
+    EXPECT_TRUE(crypt.checkLegacyKmxTimeout(timeout));
+    EXPECT_TRUE(crypt.getKmMsg_needSend(0, true));
+
+    // Exhaust the retry counter: the KMREQ is still to be sent until the timeout.
+    for (int i = 0; i < 20; ++i)
+        crypt.getKmMsg_markSent(0, true);
+    EXPECT_FALSE(crypt.getKmMsg_needSend(0, true));
+    EXPECT_TRUE(crypt.checkLegacyKmxTimeout(timeout));
+    EXPECT_TRUE(crypt.getKmMsg_needSend(0, true));
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    EXPECT_FALSE(crypt.checkLegacyKmxTimeout(timeout));
+    EXPECT_FALSE(crypt.getKmMsg_needSend(0, true));
+    EXPECT_FALSE(crypt.getKmMsg_needSend(1, true));
+
+    // Still reported as failed, and the KMREQ isn't resumed.
+    EXPECT_FALSE(crypt.checkLegacyKmxTimeout(timeout));
+    EXPECT_FALSE(crypt.getKmMsg_needSend(0, true));
+    EXPECT_EQ(crypt.m_SndKmState, SRT_KM_S_SECURING);
+}
+
+// HSv4 initial key exchange: a failure KMRSP from the peer ends the
+// pending state with the failure reported by the peer.
+TEST(CryptoLegacyKmx, FailureResponse)
+{
+    using namespace srt;
+
+    const SRT_KM_STATE states[] = { SRT_KM_S_NOSECRET, SRT_KM_S_BADSECRET };
+    for (size_t i = 0; i < sizeof(states)/sizeof(states[0]); ++i)
+    {
+        CCryptoControl crypt(0);
+        InitCryptoSender((crypt), false);
+        ASSERT_TRUE(crypt.isLegacyKmxPending());
+
+        uint32_t wire = states[i];
+        uint32_t input = 0;
+        NtoHLA(&input, &wire, 1);
+        crypt.processSrtMsg_KMRSP(&input, sizeof(input), SrtVersion(1, 2, 3), false);
+
+        EXPECT_FALSE(crypt.isLegacyKmxPending());
+        EXPECT_EQ(crypt.m_SndKmState, states[i]);
+        EXPECT_FALSE(crypt.getKmMsg_needSend(0, true));
+        // Not pending, so no timeout to report.
+        EXPECT_TRUE(crypt.checkLegacyKmxTimeout(sync::steady_clock::duration::zero()));
+    }
+}
+
+// HSv5 does the key exchange in the handshake: the HSv4 timeout doesn't apply.
+TEST(CryptoLegacyKmx, NotApplicableToHSv5)
+{
+    using namespace srt;
+
+    CCryptoControl crypt(0);
+    InitCryptoSender((crypt), true);
+    EXPECT_FALSE(crypt.isLegacyKmxPending());
+    EXPECT_TRUE(crypt.checkLegacyKmxTimeout(sync::steady_clock::duration::zero()));
+}
+
 
 #ifdef ENABLE_AEAD_API_PREVIEW
 
@@ -80,7 +171,7 @@ protected:
         size_t kmout_len = 72;
 
         std::array<uint32_t, 72> km_nworder;
-        NtoHLA(km_nworder.data(), reinterpret_cast<const uint32_t*>(kmmsg), km_len);
+        NtoHLA(km_nworder.data(), reinterpret_cast<const uint32_t*>(kmmsg), km_len / sizeof(uint32_t));
         m_crypt.processSrtMsg_KMREQ(km_nworder.data(), km_len, 5, SrtVersion(1, 5, 3), kmout, kmout_len);
     }
 
@@ -165,7 +256,7 @@ TEST_F(Crypto, KMREQ_Unwrap_Failure_Does_Not_Downgrade_Secured)
     ASSERT_GT(km_len, 0u);
 
     std::array<uint32_t, 72> km_nworder;
-    NtoHLA(km_nworder.data(), reinterpret_cast<const uint32_t*>(kmmsg), km_len);
+    NtoHLA(km_nworder.data(), reinterpret_cast<const uint32_t*>(kmmsg), km_len / sizeof(uint32_t));
 
     uint32_t kmout[72];
     size_t kmout_len = 72;
@@ -217,7 +308,7 @@ TEST_F(Crypto, KMREQ_EmptySEK_Does_Not_Downgrade_Secured)
     patched[HCRYPT_MSG_KM_OFS_KLEN] = 0;
 
     std::array<uint32_t, 72> km_nworder;
-    NtoHLA(km_nworder.data(), reinterpret_cast<const uint32_t*>(patched.data()), km_len);
+    NtoHLA(km_nworder.data(), reinterpret_cast<const uint32_t*>(patched.data()), km_len / sizeof(uint32_t));
 
     uint32_t kmout[72] = {0};
     size_t kmout_len = 72;
@@ -239,7 +330,7 @@ TEST_F(Crypto, KMRSP_PeerFailure_Does_Not_Downgrade_Secured)
     if (HaiCrypt_IsAESGCM_Supported() == 0)
         GTEST_SKIP() << "The crypto service provider does not support AES GCM.";
 
-    const SRT_KM_STATE wire_peerstates[] = {
+    const uint32_t wire_peerstates[] = {
         SRT_KM_S_BADSECRET,
         SRT_KM_S_NOSECRET,
         SRT_KM_S_UNSECURED,
@@ -248,7 +339,7 @@ TEST_F(Crypto, KMRSP_PeerFailure_Does_Not_Downgrade_Secured)
 #endif
         // An out-of-enum value drives the default ("IPE: unknown peer
         // error state") branch in the switch.
-        (SRT_KM_STATE)99,
+        99,
     };
 
     for (size_t i = 0; i < sizeof(wire_peerstates)/sizeof(wire_peerstates[0]); ++i)
@@ -307,7 +398,7 @@ TEST_F(Crypto, KMREQ_Unwrap_Failure_Preserves_SndKmState_Secured)
     const unsigned char* kmmsg = other.getKmMsg_data(0);
     const size_t km_len = other.getKmMsg_size(0);
     std::array<uint32_t, 72> km_nworder;
-    NtoHLA(km_nworder.data(), reinterpret_cast<const uint32_t*>(kmmsg), km_len);
+    NtoHLA(km_nworder.data(), reinterpret_cast<const uint32_t*>(kmmsg), km_len / sizeof(uint32_t));
 
     uint32_t kmout[72];
     size_t kmout_len = 72;
@@ -347,7 +438,7 @@ protected:
         size_t kmout_len = 72;
 
         std::array<uint32_t, 72> km_nworder;
-        NtoHLA(km_nworder.data(), reinterpret_cast<const uint32_t*>(kmmsg), km_len);
+        NtoHLA(km_nworder.data(), reinterpret_cast<const uint32_t*>(kmmsg), km_len / sizeof(uint32_t));
         m_crypt.processSrtMsg_KMREQ(km_nworder.data(), km_len, 5, SrtVersion(1, 5, 3), kmout, kmout_len);
     }
 
@@ -407,7 +498,7 @@ TEST_F(CryptoCtr, WrongPassphraseAtInitialReachesBadSecret)
     const unsigned char* kmmsg = other.getKmMsg_data(0);
     const size_t km_len = other.getKmMsg_size(0);
     std::array<uint32_t, 72> km_nworder;
-    NtoHLA(km_nworder.data(), reinterpret_cast<const uint32_t*>(kmmsg), km_len);
+    NtoHLA(km_nworder.data(), reinterpret_cast<const uint32_t*>(kmmsg), km_len / sizeof(uint32_t));
 
     const SRT_KM_STATE prev_state = fresh.m_RcvKmState;
 
@@ -461,7 +552,7 @@ TEST_F(CryptoCtr, KmRefreshOnSecuredSucceeds)
     const unsigned char* kmmsg = rotator.getKmMsg_data(0);
     const size_t km_len = rotator.getKmMsg_size(0);
     std::array<uint32_t, 72> km_nworder;
-    NtoHLA(km_nworder.data(), reinterpret_cast<const uint32_t*>(kmmsg), km_len);
+    NtoHLA(km_nworder.data(), reinterpret_cast<const uint32_t*>(kmmsg), km_len / sizeof(uint32_t));
 
     uint32_t kmout[72] = {0};
     size_t kmout_len = 72;
@@ -505,7 +596,7 @@ TEST_F(CryptoCtr, ResponderHandshakeReachesSecuredViaClone)
     const unsigned char* kmmsg = m_crypt.getKmMsg_data(0);
     const size_t km_len = m_crypt.getKmMsg_size(0);
     std::array<uint32_t, 72> km_nworder;
-    NtoHLA(km_nworder.data(), reinterpret_cast<const uint32_t*>(kmmsg), km_len);
+    NtoHLA(km_nworder.data(), reinterpret_cast<const uint32_t*>(kmmsg), km_len / sizeof(uint32_t));
 
     uint32_t kmout[72];
     size_t kmout_len = 72;
@@ -552,7 +643,7 @@ TEST_F(CryptoCtr, AgentWithoutPasswordGetsNoSecret)
     const unsigned char* kmmsg = peer.getKmMsg_data(0);
     const size_t km_len = peer.getKmMsg_size(0);
     std::array<uint32_t, 72> km_nworder;
-    NtoHLA(km_nworder.data(), reinterpret_cast<const uint32_t*>(kmmsg), km_len);
+    NtoHLA(km_nworder.data(), reinterpret_cast<const uint32_t*>(kmmsg), km_len / sizeof(uint32_t));
 
     uint32_t kmout[72];
     size_t kmout_len = 72;
@@ -625,7 +716,7 @@ TEST_F(CryptoCtr, KmrspSuccessTransitionsToSecured)
     ASSERT_GT(km_len, 0u);
 
     std::array<uint32_t, 72> km_nworder;
-    NtoHLA(km_nworder.data(), reinterpret_cast<const uint32_t*>(kmmsg), km_len);
+    NtoHLA(km_nworder.data(), reinterpret_cast<const uint32_t*>(kmmsg), km_len / sizeof(uint32_t));
 
     fresh.processSrtMsg_KMRSP(km_nworder.data(), km_len, SrtVersion(1, 5, 3), true);
 

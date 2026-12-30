@@ -7,7 +7,11 @@
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 #
 
-cmake_minimum_required (VERSION 3.5 FATAL_ERROR)
+if(CMAKE_VERSION VERSION_LESS 3.12)
+    cmake_minimum_required(VERSION 3.5)
+else()
+    cmake_minimum_required(VERSION 3.5...4.5)
+endif()
 set (SRT_VERSION 1.5.7)
 
 set (CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/scripts")
@@ -200,6 +204,10 @@ option(USE_BUSY_WAITING "Enable more accurate sending times at a cost of potenti
 option(USE_GNUSTL "Get c++ library/headers from the gnustl.pc" OFF)
 option(ENABLE_SOCK_CLOEXEC "Enable setting SOCK_CLOEXEC on a socket" ON)
 option(ENABLE_SHOW_PROJECT_CONFIG "Enable show Project Configuration" OFF)
+if (WIN32)
+	option(ENABLE_WSA_INIT "Enable calls of WSAStartup/WSACleanup automatically" ON)
+endif()
+option(ENABLE_RDV_TIMEOUT_FIX "Keep SRTO_CONNTIMEO value for caller-listener same as for rendezvous" OFF)
 
 option(ENABLE_CLANG_TSA "Enable Clang Thread Safety Analysis" OFF)
 
@@ -995,6 +1003,11 @@ else ()
 	message(STATUS "Pthread library: ${PTHREAD_LIBRARY}")
 endif()
 
+if (WIN32 AND ENABLE_WSA_INIT)
+	list(APPEND SRT_EXTRA_CFLAGS "-DSRT_ENABLE_WSA_INIT")
+	message(STATUS "Windows: WSAStartup/WSACleanup will be called at library initialization/finalization")
+endif()
+
 set(CMAKE_REQUIRED_LIBRARIES "${PTHREAD_LIBRARY};${CMAKE_REQUIRED_LIBRARIES}")
 unset(CMAKE_REQUIRED_QUIET)
 
@@ -1244,6 +1257,13 @@ if (ENABLE_SHARED)
 endif()
 
 target_compile_definitions(srt_virtual PRIVATE -DSRT_LOG_SLOWDOWN_FREQ_MS=${SRT_LOG_SLOWDOWN_FREQ_MS})
+
+if (ENABLE_RDV_TIMEOUT_FIX)
+	target_compile_definitions(srt_virtual PRIVATE -DSRT_ENABLE_RDV_TIMEOUT_FIX=1)
+else()
+	message(WARNING "NOTE: SRTO_CONNTIMEO is taken *10 for rendezvous; add -DENABLE_RDV_TIMEOUT_FIX=1 to fix it")
+endif()
+
 
 if (ENABLE_ENCRYPTION AND "${USE_ENCLIB}" STREQUAL "botan")
 	add_dependencies(srt_virtual botan)
@@ -1579,12 +1599,36 @@ if (ENABLE_UNITTESTS AND ENABLE_CXX11)
 
 	set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 
-	# Version ranges are only supported with CMake 3.19 or later.
 	# Need GTest v1.10 or higher to support GTEST_SKIP.
-	if (${CMAKE_VERSION} VERSION_LESS "3.19.0")
-		find_package(GTest 1.10)
+	# GTest v1.13 and newer require C++14, so for the tests built with an earlier
+	# standard only v1.10 to v1.12 can be used. The version of the package found
+	# by the FindGTest module can't be determined (version ranges are ignored),
+	# so only the package with the CMake config, which defines the version, is
+	# accepted in this case, otherwise v1.12 is fetched.
+	set (SRT_TEST_STDCXX "${USE_CXX_STD_APP}")
+	if (SRT_TEST_STDCXX STREQUAL "")
+		set (SRT_TEST_STDCXX "${CMAKE_CXX_STANDARD}")
+	endif()
+	if (SRT_TEST_STDCXX MATCHES "^(98|03|11)$")
+		message(STATUS "GTEST: tests use C++${SRT_TEST_STDCXX}, so GTest 1.10 to 1.12 is required")
+		# Provides gtest_discover_tests, otherwise included by FindGTest. Full path
+		# because on case-insensitive filesystems scripts/googletest.cmake is found.
+		include(${CMAKE_ROOT}/Modules/GoogleTest.cmake OPTIONAL)
+		find_package(GTest CONFIG QUIET)
+		if (GTest_FOUND AND (GTest_VERSION VERSION_LESS "1.10" OR NOT GTest_VERSION VERSION_LESS "1.13"))
+			message(STATUS "GTEST: found version ${GTest_VERSION} not usable with C++${SRT_TEST_STDCXX}")
+			set (GTest_FOUND 0)
+		endif()
+		if (GTest_FOUND)
+			message(STATUS "GTEST: found version ${GTest_VERSION}")
+			set (GTEST_FOUND 1)
+			set (GTEST_INCLUDE_DIRS "")
+			set (GTEST_BOTH_LIBRARIES GTest::gtest_main GTest::gtest)
+		else()
+			set (GTEST_FOUND 0)
+		endif()
 	else()
-		find_package(GTest 1.10...1.12)
+		find_package(GTest 1.10)
 	endif()
 	if (NOT GTEST_FOUND)
 		message(STATUS "GTEST not found! Fetching from git.")
@@ -1621,6 +1665,10 @@ if (ENABLE_UNITTESTS AND ENABLE_CXX11)
 		#set_tests_properties(test-srt PROPERTIES RUN_SERIAL TRUE)
 	else()
 		set_tests_properties(${tests_srt} PROPERTIES RUN_SERIAL TRUE)
+		if (ENABLE_UNITTESTS_DISCOVERY AND NOT COMMAND gtest_discover_tests)
+			message(WARNING "gtest_discover_tests not available - ENABLE_UNITTESTS_DISCOVERY forced OFF")
+			set (ENABLE_UNITTESTS_DISCOVERY OFF CACHE BOOL "Do unit test discovery when unit tests enabled" FORCE)
+		endif()
 		if (ENABLE_UNITTESTS_DISCOVERY)
 			gtest_discover_tests(test-srt)
 		endif()
