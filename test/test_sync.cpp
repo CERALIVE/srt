@@ -154,7 +154,8 @@ TEST(SyncRandom, GenRandomInt)
     array<size_t, 64> mn = {};
 
     // Check generated values are in the specified range.
-    const size_t n = 2048;
+    // CERALIVE: Sample more draws rather than lower the minimum frequency.
+    const size_t n = 8192;
     for (size_t i = 0; i < n; ++i)
     {
         const int rand_val = genRandomInt(0, int(mn.size()) - 1);
@@ -164,8 +165,7 @@ TEST(SyncRandom, GenRandomInt)
     }
 
     // Check the distribution is more or less uniform.
-    // 100% uniform if each value is generated (n / (2 * mn.size())) times.
-    // We expect at least half of that value for a random uniform distribution.
+    // Each value has an expected count of 128. Require at least half minus four.
     ASSERT_GT(n / (2 * mn.size()), 4u);
     const size_t min_value = n / (2 * mn.size()) - 4u; // Subtracting 4 to tolerate possible deviations.
     for (size_t i = 0; i < mn.size(); ++i)
