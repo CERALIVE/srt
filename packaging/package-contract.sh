@@ -73,4 +73,47 @@ grep -qFx "              packaging/verify-runtime-replacement.sh dist/libsrt1.5-
 
 python3 -I "${root}/packaging/workflow-events.py"
 bash "${root}/packaging/workflow-contract.sh"
+
+# Exercise the installed-package gate against a private dpkg status database.
+db=$(mktemp -d)
+trap 'rm -rf -- "$db"' EXIT
+export DPKG_ADMINDIR="$db"
+touch "$db/runtime.deb"
+apt-get() { :; }
+ldconfig() { echo 'libsrt.so.1.5'; }
+ldd() { echo 'libsrt-gnutls.so.1.5 libsrt.so.1.5'; }
+srt-live-transmit() { exit 90; }
+export -f apt-get ldconfig ldd srt-live-transmit
+record() {
+	printf 'Package: %s\nStatus: %s\nArchitecture: amd64\nVersion: 1.5.7\nMaintainer: Test <test@example.org>\nDescription: fixture\n\n' "$1" "$2"
+}
+replacement() {
+	local rc=0
+	bash "$root/packaging/verify-runtime-replacement.sh" "$db/runtime.deb" >"$db/log" 2>&1 || rc=$?
+	[[ $rc == "$2" ]] || fail "$1: expected $2, got $rc: $(<"$db/log")"
+}
+record libsrt1.5-ceralive 'install ok installed' >"$db/status"
+replacement absent 0
+for rival in libsrt1.5-gnutls libsrt1.5-openssl; do
+	for state in 'deinstall ok config-files' 'purge ok not-installed' 'install ok installed' 'hold ok installed' 'install ok unpacked'; do
+		{
+			record libsrt1.5-ceralive 'install ok installed'
+			record "$rival" "$state"
+		} >"$db/status"
+		case $state in
+			deinstall*|purge*) replacement "$rival $state" 0 ;;
+			*) replacement "$rival $state" 1 ;;
+		esac
+	done
+done
+record libsrt1.5-ceralive 'deinstall ok config-files' >"$db/status"
+replacement 'removed provider' 1
+record libsrt1.5-ceralive 'install ok installed' >"$db/status"
+dpkg-query() {
+	command dpkg-query "$@"
+	if [[ ${fault:?} == malformed ]]; then echo 'truncated'; else return 42; fi
+}
+export -f dpkg-query
+fault=malformed replacement 'malformed query row' 1
+fault=interrupted replacement 'interrupted query after valid output' 42
 printf 'package-contract: OK (%s / Provides (= %s))\n' "${EXPECT_CI_VERSION}" "${EXPECT_TLS_VERSION}"

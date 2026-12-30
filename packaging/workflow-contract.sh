@@ -31,6 +31,31 @@ check() {
 	fi
 }
 
+# Replay only the manual package step's inner shell, without runner errexit.
+build=$(step 'Build Debian runtime package')
+[[ $build == *"bash -lc '"* && $build == *"'" ]]
+inner=${build#*"bash -lc '"}
+inner=${inner%"'"}
+build_case() {
+	local rc=0
+	builder_status=$1 stats_status=$2 bash -c '
+		apt-get() { :; }
+		ccache() {
+			if [[ $1 == --show-stats ]]; then
+				echo stats
+				return "$stats_status"
+			fi
+		}
+		function packaging/build-deb.sh { echo build; return "$builder_status"; }
+	'"$inner" >log 2>&1 || rc=$?
+	check "build $1 stats $2 exit" "$3" "$rc"
+	check "build $1 stats $2 ran" $'build\nstats' "$(<log)"
+}
+build_case 0 0 0
+build_case 42 0 42
+build_case 0 37 37
+build_case 42 37 42
+
 dpkg-deb() {
 	[[ $2 == "dist/libsrt1.5-ceralive_${CERALIVE_SRT_VERSION}_${DEB_ARCH}.deb" ]] || return 90
 	[[ $1 == -x ]] || return 0

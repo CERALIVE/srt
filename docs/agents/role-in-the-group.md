@@ -26,18 +26,20 @@ no separate `srt-tools`-style package exists (see below for why).
 **Single-fork invariant is preserved.** The tools are built with
 `-DENABLE_STATIC=OFF -DENABLE_SHARED=ON`, so they dynamically link the *same*
 shared `libsrt.so.1.5` shipped in this package (GnuTLS via `USE_ENCLIB=gnutls`).
-They pull in **no** OpenSSL and no second libsrt — verified in CI: the package
-build asserts `srt-live-transmit`'s `NEEDED` includes `libsrt.so.1.5` and excludes
-`libssl`/`libcrypto` (`publish-release.yml`), and `verify-runtime-replacement.sh`
-re-checks the installed binary's `ldd`. `package-contract.sh` locks
-`ENABLE_APPS=ON` + `ENABLE_STATIC=OFF` so the tools can never silently drop out or
-gain a static/second-flavor libsrt.
+The release workflow checks `srt-live-transmit` on both architectures for a
+direct dependency on `libsrt.so.1.5` and rejects `libssl` and `libcrypto`.
+On amd64, `verify-runtime-replacement.sh` also checks installed linkage and
+requires dpkg to report the CeraLive runtime as installed. Both Debian variants
+must be absent, not installed or reduced to configuration files. A failed
+query or an unpacked rival fails the check.
 
 ### Runtime-package version contract (#20)
 
-`packaging/package-contract.sh` checks metadata and runs the release guard
-against offline tag fixtures without building. It locks, in addition to the
-`ENABLE_APPS`/`ENABLE_STATIC` flags above:
+`packaging/package-contract.sh` uses offline tag, package status and build
+fixtures. It checks that the manual workflow fetches the full tag history and
+validates the submitted version before building and publishing it. Cache
+statistics run even after a builder failure and cannot replace its exit code.
+The contract also checks the `ENABLE_APPS`/`ENABLE_STATIC` flags above and:
 
 | Locked | Current value |
 |--------|---------------|

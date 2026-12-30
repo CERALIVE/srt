@@ -250,14 +250,19 @@ jobs:
             -w /src \
             debian:bookworm \
             bash -lc '
+              set -e
               apt-get update -qq
               DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
                 build-essential ccache cmake dpkg-dev libgnutls28-dev pkg-config
               ccache --max-size=200M
+              build_rc=0
               CMAKE_C_COMPILER_LAUNCHER=ccache \
                 CMAKE_CXX_COMPILER_LAUNCHER=ccache \
-                packaging/build-deb.sh
-              ccache --show-stats
+                packaging/build-deb.sh || build_rc=$?
+              stats_rc=0
+              ccache --show-stats || stats_rc=$?
+              if (( build_rc != 0 )); then exit "$build_rc"; fi
+              exit "$stats_rc"
             '
       - name: Show ccache statistics
         if: always()

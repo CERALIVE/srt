@@ -99,6 +99,45 @@ require(
     jobs["version"]["steps"][0]["run"] == 'test "$GITHUB_REF" = refs/heads/master',
     "case-sensitive release ref",
 )
+version_input = events["workflow_dispatch"]["inputs"]["version"]
+require(
+    version_input.get("required") is True
+    and version_input.get("type") == "string"
+    and "default" not in version_input,
+    "dispatch requires an explicit version",
+)
+version_steps = jobs["version"]["steps"]
+require(
+    len(version_steps) == 3 and all("if" not in step for step in version_steps),
+    "ref, full checkout and version check must run unconditionally",
+)
+_, checkout, guard = version_steps
+require(
+    checkout.get("uses", "").startswith("actions/checkout@")
+    and checkout.get("with") == {"fetch-depth": 0},
+    "retrieve all release tags before checking the version",
+)
+submitted = "${{ inputs.version }}"
+require(
+    guard.get("shell") == "bash"
+    and guard.get("env", {}).get("CERALIVE_SRT_VERSION") == submitted
+    and guard.get("run")
+    == 'git tag --list "srt-v*" | bash packaging/check-release-version.sh "$CERALIVE_SRT_VERSION"',
+    "check the submitted version against all release tags",
+)
+builder = next(
+    step
+    for step in jobs["build"]["steps"]
+    if step.get("name") == "Build Debian runtime package"
+)
+require(
+    "if" not in builder
+    and builder["env"]["CERALIVE_SRT_VERSION"] == submitted
+    and builder["run"].count("CERALIVE_SRT_VERSION") == 1
+    and "-e CERALIVE_SRT_VERSION \\" in builder["run"]
+    and jobs["publish"]["steps"][-2]["with"]["tag_name"] == "srt-v" + submitted,
+    "build and publish the checked version",
+)
 master = "refs/heads/master"
 for event, ref, base, expected_jobs in [
     ("pull_request", "refs/pull/1/merge", "master", package | abi),
