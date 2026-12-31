@@ -233,10 +233,10 @@ TEST_F(TestConnectionTimeout, BlockingLoop)
 {
     const sockaddr* psa = reinterpret_cast<const sockaddr*>(&m_sa);
     const int connection_timeout_ms = 999;
-    cout << "[          ]\r[" << flush;
 
     for (int i = 0; i < 10; ++i)
     {
+        const auto setup_start = chrono::steady_clock::now();
         const SRTSOCKET client_sock = srt_create_socket();
         EXPECT_GT(client_sock, 0);    // socket_id should be > 0
         if (client_sock <= 0)
@@ -244,8 +244,6 @@ TEST_F(TestConnectionTimeout, BlockingLoop)
             cout << "!\n";
             break;
         }
-
-        cout << "." << flush;
 
         // Set connection timeout to 999 ms to reduce the test execution time.
         // Also need to hit a time point between two threads:
@@ -271,9 +269,15 @@ TEST_F(TestConnectionTimeout, BlockingLoop)
             break;
         }
 
+        const auto cleanup_start = chrono::steady_clock::now();
         EXPECT_EQ(srt_close(client_sock), SRT_SUCCESS);
+        const auto cleanup_end = chrono::steady_clock::now();
+        cout << "BlockingLoop iteration=" << i + 1
+             << " setup_us=" << chrono::duration_cast<chrono::microseconds>(chrono_ts_start - setup_start).count()
+             << " connect_ms=" << delta_ms
+             << " cleanup_us=" << chrono::duration_cast<chrono::microseconds>(cleanup_end - cleanup_start).count()
+             << endl;
     }
-    cout << endl;
 }
 
 TEST_F(TestConnectionTimeout, BlockingInterrupted)
