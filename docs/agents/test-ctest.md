@@ -26,8 +26,11 @@ pairs, register readiness before launching a fast peer, synchronize the worker,
 and close every owner explicitly; finite transfers consume their known byte count
 instead of using peer shutdown as an end marker. These lifecycle assertions are
 required gates and must not be relaxed or retried away.
-Connection-timeout tests enforce their upper timing bound against the async
-connect-failure callback timestamp, not elapsed time after the waiting thread is
-rescheduled, and also assert the epoll result, callback error, socket state, and
-rejection reason.
+
+`TestConnectionTimeout.Nonblocking` requires two independent intervals of
+220 to 380 ms inclusive: from connect start to the async failure callback,
+and elapsed time around `srt_epoll_wait`, including waiter scheduling delays.
+The single wait uses 380 ms, not upstream's 400 ms. Neither measurement
+replaces the other. Keep the epoll result and descriptors, callback error,
+socket state and rejection reason checks. Do not retry either timing check.
 

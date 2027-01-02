@@ -161,8 +161,8 @@ public:
 
     SRTSOCKET m_PeerID; //< peer socket ID
 #if ENABLE_BONDING
-    groups::SocketData* m_GroupMemberData; //< Pointer to group member data, or NULL if not a group member
-    CUDTGroup*          m_GroupOf;         //< Group this socket is a member of, or NULL if it isn't
+    CUDTGroup::SocketData* m_GroupMemberData; //< Pointer to group member data, or NULL if not a group member
+    CUDTGroup*             m_GroupOf;         //< Group this socket is a member of, or NULL if it isn't
 #endif
 
     int32_t m_iISN; //< initial sequence number, used to tell different connection from same IP:port
@@ -252,6 +252,7 @@ class CUDTUnited
     friend class CRendezvousQueue;
     friend class CCryptoControl;
     friend class TestMockCUDT;
+    friend struct TestGroupIdentity;
 
 public:
     CUDTUnited();
@@ -311,7 +312,7 @@ public:
     // socket APIs
 
     int       bind(CUDTSocket* u, const sockaddr_any& name);
-    int       bind(CUDTSocket* u, UDPSOCKET udpsock);
+    int       bind(CUDTSocket* u, SYSSOCKET udpsock);
     int       listen(const SRTSOCKET u, int backlog);
     SRTSOCKET accept(const SRTSOCKET listen, sockaddr* addr, int* addrlen);
     SRTSOCKET accept_bond(const SRTSOCKET listeners[], int lsize, int64_t msTimeOut);
@@ -408,7 +409,14 @@ private:
     /// @param group The socket id should be for socket group.
     /// @return The new socket ID.
     /// @throw CUDTException if after rolling over all possible ID values nothing can be returned
+    SRT_ATTR_EXCLUDES(m_GlobControlLock)
     SRTSOCKET generateSocketID(bool group = false);
+
+    /// Same as generateSocketID(), but requires m_GlobControlLock to be
+    /// already locked (shared or exclusive) by the caller. Note that
+    /// m_GlobControlLock must be always locked before m_IDLock.
+    SRT_ATTR_REQUIRES_SHARED(m_GlobControlLock)
+    SRTSOCKET generateSocketID_LOCKED(bool group);
 
 private:
     typedef std::map<SRTSOCKET, CUDTSocket*> sockets_t; // stores all the socket structures
@@ -423,6 +431,7 @@ private:
 
     sync::SharedMutex m_GlobControlLock; // used to synchronize UDT API
 
+    SRT_ATTR_ACQUIRED_AFTER(m_GlobControlLock)
     sync::Mutex m_IDLock; // used to synchronize ID generation
 
     SRTSOCKET m_SocketIDGenerator;      // seed to generate a new unique socket ID
@@ -441,6 +450,7 @@ private:
     // - only return NULL if not found
     CUDTSocket* locateSocket_LOCKED(SRTSOCKET u);
     CUDTSocket* locatePeer(const sockaddr_any& peer, const SRTSOCKET id, int32_t isn);
+
 
 #if ENABLE_BONDING
     CUDTGroup* locateAcquireGroup(SRTSOCKET u, ErrorHandling erh = ERH_RETURN);
@@ -480,8 +490,12 @@ private:
     void stopGarbageCollector();
     void cleanupAllSockets();
     void closeAllSockets();
+    bool abandonAtProcessExit();
 
 public:
+    /// Same as locatePeer(), but the returned socket is acquired (must be released with apiRelease()).
+    CUDTSocket* locateAcquirePeer(const sockaddr_any& peer, const SRTSOCKET id, int32_t isn);
+
     struct SocketKeeper
     {
         CUDTSocket* socket;
@@ -526,7 +540,7 @@ public:
 
 private:
 
-    void updateMux(CUDTSocket* s, const sockaddr_any& addr, const UDPSOCKET* = NULL);
+    void updateMux(CUDTSocket* s, const sockaddr_any& addr, const SYSSOCKET* = NULL);
     bool updateListenerMux(CUDTSocket* s, const CUDTSocket* ls);
 
     // Utility functions for updateMux

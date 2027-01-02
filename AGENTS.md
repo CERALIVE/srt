@@ -24,6 +24,8 @@ CeraLive libsrt runtime fork; device consumers resolve one libsrt ABI. Canonical
 
 ## COMMANDS
 
+The offline package and workflow tests require Python 3 with PyYAML (`python3-yaml` on Debian).
+
 ```bash
 bash packaging/package-contract.sh
 cmake -S . -B _build -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DUSE_CXX_STD=11 -DENABLE_STDCXX_SYNC=ON -DENABLE_ENCRYPTION=ON -DENABLE_UNITTESTS=ON -DENABLE_BONDING=ON -DENABLE_TESTING=ON -DENABLE_EXAMPLES=ON -DENABLE_DEBUG=ON -DENABLE_CODE_COVERAGE=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
@@ -58,5 +60,6 @@ ctest --test-dir _build --extra-verbose
 - Never modify upstream `CONTRIBUTING.md` or retain fork-parent remotes.
 - Preserve option enum IDs and default-off reorder-freeze semantics; do not couple decay-freeze to NAK reporting.
 - Advance the immutable ABI baseline only after the next CeraLive runtime release is published.
+- Keep the shipped ABI and runtime checks in `publish-release.yml`. Only a manual run on `master` may publish.
 - Do not relax or retry away socket ownership, teardown, or connection-timeout test assertions.
 - No unsanctioned C/C++ feature work; packaging changes must preserve the runtime ABI.

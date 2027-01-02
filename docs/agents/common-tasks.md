@@ -8,7 +8,7 @@ BOUNDARY).
 
 | I need to… | Do this |
 |------------|---------|
-| Build the device runtime package (library + bundled SRT tools) | `packaging/build-deb.sh` (outputs `dist/libsrt1.5-ceralive_*.deb`) |
+| Build the device runtime package for testing (library + bundled SRT tools) | `CERALIVE_SRT_VERSION=1.5.7+ceralive.0~ci packaging/build-deb.sh` (outputs `dist/libsrt1.5-ceralive_*.deb`) |
 | Use / find `srt-live-transmit` on device | It ships in `libsrt1.5-ceralive` at `/usr/bin/srt-live-transmit` (see [Bundled SRT tools](role-in-the-group.md#bundled-srt-tools-srt-live-transmit-srt-file-transmit-srt-tunnel)) |
 | Verify replacement behavior + tool linkage | `packaging/verify-runtime-replacement.sh <deb>` |
 | Build the library to test it standalone | [BUILD](build.md#build) — `cmake -B build …` |
@@ -18,6 +18,8 @@ BOUNDARY).
 | Update routing/build/test guidance | Edit this `AGENTS.md` |
 | Confirm the runtime contract | [ROLE IN THE GROUP](role-in-the-group.md#role-in-the-group); the device uses `libsrt1.5-ceralive` |
 
-`runtime-package.yml` runs the package contract and GStreamer replacement gate. Run
-the commands below locally before changing the fork or its package recipe.
+`publish-release.yml` runs the package contract and GStreamer replacement gate.
+Run `bash packaging/package-contract.sh` with Python 3 and PyYAML for offline
+event, dependency and ABI report fixtures. These do not install the package,
+check real GStreamer linkage or compare compiled libraries.
 

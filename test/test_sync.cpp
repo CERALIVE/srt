@@ -154,7 +154,8 @@ TEST(SyncRandom, GenRandomInt)
     array<size_t, 64> mn = {};
 
     // Check generated values are in the specified range.
-    const size_t n = 2048;
+    // CERALIVE: Sample more draws rather than lower the minimum frequency.
+    const size_t n = 8192;
     for (size_t i = 0; i < n; ++i)
     {
         const int rand_val = genRandomInt(0, int(mn.size()) - 1);
@@ -164,8 +165,7 @@ TEST(SyncRandom, GenRandomInt)
     }
 
     // Check the distribution is more or less uniform.
-    // 100% uniform if each value is generated (n / (2 * mn.size())) times.
-    // We expect at least half of that value for a random uniform distribution.
+    // Each value has an expected count of 128. Require at least half minus four.
     ASSERT_GT(n / (2 * mn.size()), 4u);
     const size_t min_value = n / (2 * mn.size()) - 4u; // Subtracting 4 to tolerate possible deviations.
     for (size_t i = 0; i < mn.size(); ++i)
@@ -792,5 +792,46 @@ TEST(Sync, FormatTimeSys)
     print_timediff("Time -4350 ms formatted:   ", time6, time1);
 
     EXPECT_TRUE(time1 == time2);
+}
+
+// Regression test for issue #3225: FormatTimeSys must render the very same
+// steady-clock timestamp identically regardless of when it is called. The old
+// implementation mixed whole-second wall time with sub-second steady time, whose
+// sub-second phases are unrelated, so near a second boundary the same timestamp
+// could render 1 second apart. This test drives FormatTimeSysInternal with
+// explicit clock references across a range of "now" samples that repeatedly
+// cross both the steady and the wall second boundaries (using deliberately
+// different sub-second phases for the two clocks), and asserts the output is
+// stable.
+TEST(Sync, FormatTimeSysStable)
+{
+    // Fixed target timestamp to format (steady clock, microseconds since epoch).
+    const int64_t target_us = 42 * 1000000 + 676394;
+    const steady_clock::time_point target = steady_clock::time_point() + microseconds_from(target_us);
+
+    // Constant offset between the wall clock and the steady clock. Crucially it has
+    // a non-integer-second (0.5 s) sub-second component: a real steady clock counts
+    // from an arbitrary epoch (e.g. boot), so its sub-second phase does not line up
+    // with the wall clock's. That misalignment is exactly what made the old code
+    // (which mixed whole-second wall time with sub-second steady time) render the
+    // same timestamp 1 second apart near a boundary.
+    const int64_t clock_offset_us = INT64_C(1700000000) * 1000000 + 500000; // .5 s phase
+
+    std::string reference;
+    // Sweep "now" across >2 seconds in 50 ms steps, starting off a second boundary
+    // so both clocks' boundaries are crossed while their phases stay misaligned.
+    for (int64_t step_us = 123456; step_us <= 123456 + 2500000; step_us += 50000)
+    {
+        const int64_t steady_now_us = step_us;
+        const int64_t wall_now_us   = steady_now_us + clock_offset_us;
+        const SysClockReference rf(steady_now_us, wall_now_us);
+        const std::string formatted = FormatTimeSysInternal(target, rf);
+
+        if (reference.empty())
+            reference = formatted;
+        else
+            EXPECT_EQ(formatted, reference)
+                << "FormatTimeSys is unstable for a fixed timestamp (steady_now_us=" << steady_now_us << ")";
+    }
 }
 #endif

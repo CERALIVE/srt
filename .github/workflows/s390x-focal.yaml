@@ -20,14 +20,6 @@ jobs:
     - name: Setup multiarch/qemu-user-static
       run: |
         docker run --rm --privileged multiarch/qemu-user-static:register --reset
-    - name: ubuntu-core:s390x-focal
-      uses: docker://multiarch/ubuntu-core:s390x-focal
-      with:
-        args: >
-          bash -c
-          "uname -a &&
-          lscpu | grep Endian 
-          "
     - name: Checkout
       uses: actions/checkout@v7
     - name: Restore ccache
@@ -36,30 +28,35 @@ jobs:
         path: .ccache
         key: srt-ccache-s390x-focal-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('CMakeLists.txt', 'cmake_object_lib_support.c', 'apps/**', 'common/**', 'examples/**', 'haicrypt/**', 'scripts/**', 'srtcore/**', 'test/**', 'testing/**') }}
         restore-keys: srt-ccache-s390x-focal-${{ runner.os }}-${{ runner.arch }}-
+    # Every "uses: docker://" step starts a fresh container, so installed
+    # packages would not survive between steps. Instead, keep one container
+    # running and execute each step in it with "docker exec".
+    - name: ubuntu-core:s390x-focal
+      run: |
+        docker run -d -e CCACHE_DIR=/work/.ccache --name s390x -v "$PWD":/work -w /work multiarch/ubuntu-core:s390x-focal sleep infinity
+        docker exec s390x bash -c "uname -a && lscpu | grep Endian"
+
+    - name: prepare
+      run: |
+        docker exec s390x ./scripts/workflows/build/s390x-focal-prepare-environment.sh
+        docker exec s390x apt-get -y install ccache
+        docker exec s390x ccache --max-size=200M
+        docker exec s390x ccache --zero-stats
+
     - name: configure
-      uses: docker://multiarch/ubuntu-core:s390x-focal
-      env:
-        CCACHE_DIR: /github/workspace/.ccache
-      with:
-        args: >
-          bash -c
-          "apt-get -y update &&
-          export DEBIAN_FRONTEND=noninteractive &&
-          export TZ=Etc/UTC && 
-          apt-get -y install tzdata &&
-          uname -a &&
-          lscpu | grep Endian &&
-          apt-get -y install ccache cmake g++ libssl-dev git &&
-          ccache --max-size=200M &&
-          ccache --zero-stats &&
-          trap 'ccache --show-stats' EXIT &&
-          mkdir _build && cd _build &&
-          cmake ../ -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DENABLE_ENCRYPTION=ON -DENABLE_UNITTESTS=ON -DENABLE_BONDING=ON -DENABLE_TESTING=ON -DENABLE_EXAMPLES=ON &&
-          cmake --build ./ &&
-          ./test-srt -disable-ipv6"
+      run: docker exec s390x ./scripts/workflows/build/configure.sh _build -enc on -ut on -bonding on -testing on -examples on -- -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+    - name: build
+      run: docker exec s390x ./scripts/workflows/build/build.sh _build
+
+    - name: test
+      run: docker exec s390x ./scripts/workflows/build/test.sh _build -coregdb off -ipv6 off
     - name: Save ccache
       if: ${{ success() && github.event_name != 'pull_request' }}
       uses: actions/cache/save@v6
       with:
         path: .ccache
         key: srt-ccache-s390x-focal-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('CMakeLists.txt', 'cmake_object_lib_support.c', 'apps/**', 'common/**', 'examples/**', 'haicrypt/**', 'scripts/**', 'srtcore/**', 'test/**', 'testing/**') }}
+    - name: Show ccache statistics
+      if: always()
+      run: docker exec s390x ccache --show-stats

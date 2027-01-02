@@ -19,15 +19,6 @@ jobs:
     runs-on: macos-latest
 
     steps:
-    - name: GoogleTest
-      run: |
-        brew tap-new Haivision/gt-local
-        brew extract --version=1.12.1 --force googletest Haivision/gt-local
-        brew trust --formula Haivision/gt-local/googletest@1.12.1
-        brew install googletest@1.12.1
-        # NOTE: 1.12.1 is the last version that requires C++11; might need update later
-        # curl -o googletest.rb https://raw.githubusercontent.com/Homebrew/homebrew-core/23e7fb4dc0cc73facc3772815741e1deb87d6406/Formula/googletest.rb
-        # brew install -s googletest.rb
     - uses: actions/checkout@v7
     - name: Configure ccache environment
       run: echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
@@ -42,14 +33,17 @@ jobs:
         brew install ccache
         ccache --max-size=200M
         ccache --zero-stats
+    - name: Environment
+      run: ./scripts/workflows/build/macos-prepare-environment.sh -ut on
+
     - name: configure
-      # CERALIVE: noenc build-only smoke test -- crypto unit tests need a backend, so
-      # UNITTESTS is OFF here (as in the Ubuntu MinGW lane); full tests run enc-ON.
-      run: |
-        mkdir _build && cd _build
-        cmake ../ -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DENABLE_STDCXX_SYNC=ON -DENABLE_ENCRYPTION=OFF -DENABLE_UNITTESTS=OFF -DENABLE_BONDING=ON -DUSE_CXX_STD=17
+      run: ./scripts/workflows/build/configure.sh _build -werror on -sync std -enc off -ut on -bonding on -std 17 -- -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
     - name: build
-      run: cd _build && cmake --build ./
+      run: ./scripts/workflows/build/build.sh _build
+
+    - name: test
+      run: ./scripts/workflows/build/test.sh _build
     - name: Save ccache
       if: ${{ success() && github.event_name != 'pull_request' }}
       uses: actions/cache/save@v6

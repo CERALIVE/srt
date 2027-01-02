@@ -10,8 +10,22 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
 plugin="/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)/gstreamer-1.0/libgstsrt.so"
 apt-get install -y -qq "${deb}"
 apt-get check
-dpkg-query -W -f='${Package} ${Version}\n' libsrt1.5-ceralive
-! dpkg-query -W libsrt1.5-gnutls >/dev/null 2>&1
+# Query the family once: the installed provider must match, so a failed
+# query is never evidence that a rival is absent. Package omits :arch.
+packages=$(dpkg-query -W -f='${Package}\t${db:Status-Status}\t${Version}\n' 'libsrt1.5-*')
+awk -F '\t' '
+	NF != 3 || $1 == "" || $2 == "" { print "Invalid dpkg status row" > "/dev/stderr"; failed = 1 }
+	$1 == "libsrt1.5-ceralive" && $2 == "installed" && $3 != "" { print $1, $3; installed = 1 }
+	($1 == "libsrt1.5-gnutls" || $1 == "libsrt1.5-openssl") &&
+	$2 != "not-installed" && $2 != "config-files" {
+		print "Conflicting runtime:", $1, $2 > "/dev/stderr"
+		failed = 1
+	}
+	END {
+		if (!installed) print "Missing installed libsrt1.5-ceralive" > "/dev/stderr"
+		if (failed || !installed) exit 1
+	}
+' <<<"$packages"
 ldd "${plugin}" | grep -F 'libsrt-gnutls.so.1.5'
 ldconfig -p | grep -E 'libsrt(-gnutls)?\.so\.1\.5'
 

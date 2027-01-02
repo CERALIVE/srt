@@ -3,6 +3,18 @@
 There is a general method of setting options on a socket in the SRT C API, similar
 to the system `setsockopt/getsockopt` functions.
 
+Not every option can be set (some of them are read-only) and settable options
+may have limitations on what values are allowed. This includes consistency with
+other options, so the order of options may sometimes matter (if it is specified
+in the description). Among the allowed values you can always set an option:
+
+* to its current value; it is accepted and ignored
+* to the default value
+
+Not every option is controlled as to whether the setting makes sense together
+with other options; for some of them the result will be an error in the next
+call to `srt_connect`, `srt_bind` or `srt_listen`.
+
 - [Types Used in Socket Options](#types-used-in-socket-options)
 - [Getting and Setting Options](#getting-and-setting-options)
 - [List of Options](#list-of-options)
@@ -274,9 +286,9 @@ The following options cannot be set on a group:
 * [`SRTO_CONGESTION`](#SRTO_CONGESTION) - "live" mode is the only supported for groups
 * [`SRTO_GROUPCONNECT`](#SRTO_GROUPCONNECT) - to be set for a listener only
 * [`SRTO_RENDEZVOUS`](#SRTO_RENDEZVOUS) - groups support only caller-listener mode
-* [`SRTO_SENDER`](#SRTO_SENDER) - legacy option for <1.3.0, not available for bonding
+* [`SRTO_SENDER`](#SRTO_SENDER) - legacy option for <1.3.0, ignored for bonding
 * [`SRTO_TRANSTYPE`](#SRTO_TRANSTYPE) - live mode (default) is the only supported for groups
-* [`SRTO_TSBPDMODE`](#SRTO_TSBPDMODE)
+* [`SRTO_TSBPDMODE`](#SRTO_TSBPDMODE) - TsbPd mode is the only supported for groups
 
 The following options cannot be retrieved from a group:
 
@@ -347,7 +359,8 @@ option for the accepted socket in the listener callback (see `srt_listen_callbac
 if an appropriate instruction was given in the Stream ID.
 
 Currently supported congestion controllers are designated as "live" and "file",
-which correspond to the Live and File modes.
+which correspond to the Live and File modes. As a special case the empty string
+is accepted and it resolves to "live".
 
 Note that it is not recommended to change this option directly, but you should
 rather change the whole set of options using the [`SRTO_TRANSTYPE`](#SRTO_TRANSTYPE) option.
@@ -367,6 +380,13 @@ facility will attempt to connect and wait for the response from the remote endpo
 before giving up with error status. The value applies for both caller and
 rendezvous modes. For the rendezvous mode (see `SRTO_RENDEZVOUS`) the effective
 connection timeout will be 10 times the value set with `SRTO_CONNTIMEO`.
+
+This value is also the timeout for establishing encryption with a peer of SRT
+version earlier than 1.3.0 (HSv4 handshake), where the keys are exchanged after
+the connection is established. The sender repeats the key material request
+until it gets a response or this timeout expires, after which the request is no
+longer sent. If no response was received, the connection is broken if
+[`SRTO_ENFORCEDENCRYPTION`](#SRTO_ENFORCEDENCRYPTION) is set to TRUE.
 
 [Return to list](#list-of-options)
 
@@ -430,7 +450,7 @@ There is no way to check the crypto mode being requested by the SRT caller at th
 
 | OptName           | Since | Restrict | Type      | Units  | Default  | Range  | Dir | Entity |
 | ----------------- | ----- | -------- | --------- | ------ | -------- | ------ | --- | ------ |
-| `SRTO_DRIFTTRACER`| 1.4.2 | post    | `bool`    |        | true     |        | RW  | GSD    |
+| `SRTO_DRIFTTRACER`| 1.4.2 | post     | `bool`    |        | true     |        | RW  | GSD    |
 
 Enables or disables time drift tracer (receiver).
 
@@ -447,13 +467,32 @@ Enables or disables time drift tracer (receiver).
 This option enforces that both connection parties have the same passphrase
 set, or both do not set the passphrase, otherwise the connection is rejected.
 
-When this option is set to FALSE **on both connection parties**, the
-connection is allowed even if the passphrase differs on both parties,
-or it was set only on one party. Note that the party that has set a passphrase
-is still allowed to send data over the network. However, the receiver will not
-be able to decrypt that data and will not deliver it to the application. The
-party that has set no passphrase can send (unencrypted) data that will be
-successfully received by its peer.
+When this option is set to FALSE **on both connection parties**, the connection
+is allowed even if the passphrases differ, or a passphrase was set by only one
+party. A peer of SRT version earlier than 1.3.0 behaves as if it had this
+option set to FALSE. Data packets are still sent over the network; if the
+sending party:
+
+* has set a passphrase, the packets are encrypted, and the receiver can't
+decrypt them and doesn't deliver them to the application;
+
+* has set no passphrase, the packets are sent unencrypted, and the receiver
+delivers them to the application.
+
+**Peers of SRT version earlier than 1.3.0** (HSv4 handshake): the connection
+can't be rejected, because the keys are exchanged only after it is established.
+In this case:
+
+* Only the sender (see `SRTO_SENDER`) decides whether the connection is
+maintained; the receiver only reports the key exchange failure to it. If the
+peer reports no passphrase or a different one, or doesn't respond to the key
+material request within the connection timeout (see `SRTO_CONNTIMEO`), the
+connection is broken if this flag is TRUE on the sender. Otherwise the failure
+is only reported (in the logs and through `SRTO_SNDKMSTATE`) and the connection
+is maintained.
+
+* Data packets sent before the key reaches the receiver can't be decrypted and
+are dropped, even if the passphrases match.
 
 This option can be used in some specific situations when the user knows
 both parties of the connection, so there's no possible situation of a rogue
@@ -476,8 +515,32 @@ on the network parameters -- in particular, whether the `UMSG_SHUTDOWN` message
 sent by the caller is delivered (which takes one RTT in this case) or missed
 during the interval from its creation up to the connection timeout (default = 5
 seconds). It is therefore strongly recommended that you only set this flag to
-FALSE on the listener when you are able to ensure that it is also set to FALSE
-on the caller side.
+FALSE on the listener when you are able to ensure that the behavior is
+identical also on the caller side (the caller has set this option to FALSE, or
+its version is older than 1.3.0).
+
+**Peers of SRT version earlier than 1.3.0** (HSv4 handshake): the connection
+can't be rejected, because the keys are exchanged only after the connection is
+established. In this case:
+
+* Only the sender (see [`SRTO_SENDER`](#SRTO_SENDER)) decides whether the
+connection is maintained. If the peer reports that it has no passphrase or a
+different one, or it doesn't respond to the key material request within the
+connection timeout (see [`SRTO_CONNTIMEO`](#SRTO_CONNTIMEO)), the connection is
+broken if this flag is TRUE. Otherwise the failure is only reported (in the logs
+and through [`SRTO_SNDKMSTATE`](#SRTO_SNDKMSTATE)) and the connection is
+maintained.
+
+* The receiver always reports the key exchange failure to the sender, and
+never breaks the connection on this ground.
+
+* Data packets sent before the key reaches the receiver can't be decrypted,
+and they are dropped.
+
+Regardless of the peer version, if this flag is TRUE and the receiver has set
+a passphrase, it doesn't deliver unencrypted data packets to the application.
+The connection isn't broken on this ground, as otherwise anyone able to inject
+a packet into the network could break it.
 
 [Return to list](#list-of-options)
 
@@ -698,22 +761,23 @@ and the actual value for connected sockets.
 | ---------------- | ----- | -------- | ---------- | ------ | -------- | ------ | --- | ------ |
 | `SRTO_IPV6ONLY`  | 1.4.0 | pre-bind | `int32_t`  |        | (system) | -1..1  | RW  | GSD    |
 
-Set system socket option level `IPPROTO_IPV6` named `IPV6_V6ONLY`. This is meaningful
-only when the socket is going to be bound to the IPv6 wildcard address `in6addr_any`
-(known also as `::`). If you bind to a wildcard address, you have the following
-possibilities:
+Set system socket option level `IPPROTO_IPV6` named `IPV6_V6ONLY`. This is
+meaningful only when the socket is going to be bound to the IPv6 wildcard
+address `in6addr_any` (known also as `::`). If you bind to a wildcard address,
+you have the following possibilities:
 
 * IPv4 only: bind to an IPv4 wildcard address
-* IPv6 only: bind to an IPv6 wildcard address and set this option to 1
-* IPv4 and IPv6: bind to an IPv6 wildcard address and set this option to 0
+* IPv6 only: set this option to 1 and bind to an IPv6 wildcard address
+* IPv4 and IPv6: set this option to 0 and bind to an IPv6 wildcard address
 
-This option's default value is -1 because it is not possible to determine the default
-value on the current platform, and if you bind to an IPv6 wildcard address, this value
-is required prior to binding. When you bind implicitly by calling `srt_connect` on the
-socket, this isn't a problem -- binding will be done using the system-default value and then
-extracted afterwards. But if you want to bind explicitly using `srt_bind`, this
-option must be set explicitly to 0 or 1 because this information is vital for
-determining any potential bind conflicts with other sockets.
+This option's default value is -1 because it is not possible to determine the
+default value on the current platform, and if you bind to an IPv6 wildcard
+address, this value is required prior to binding. When you bind implicitly by
+calling `srt_connect` on the socket, this isn't a problem -- binding will be
+done using the system-default value and then extracted afterwards. But if you
+want to bind explicitly using `srt_bind`, this option must be set explicitly to
+0 or 1 because this information is vital for determining any potential bind
+conflicts with other sockets.
 
 Possible values are:
 
@@ -769,7 +833,7 @@ The old key is decommissioned at `SRTO_KMPREANNOUNCE` packets after switchover.
 window [`SRTO_FC`](#SRTO_FC) (i.e. the number of packets that have already left the sender but have
 not yet arrived at the receiver).
 
-The value of `SRTO_KMPREANNOUNCE must not exceed `(SRTO_KMREFRESHRATE - 1) / 2`.
+The value of `SRTO_KMPREANNOUNCE` must not exceed `(SRTO_KMREFRESHRATE - 1) / 2`.
 
 **Default value:** `0` - corresponds to 4096 packets (2<sup>12</sup> or 0x1000).
 
@@ -865,7 +929,7 @@ The value up to which the *Reorder Tolerance* may grow. The *Reorder Tolerance*
 is the number of packets that must follow the experienced "gap" in sequence numbers
 of incoming packets so that the loss report is sent (in the hope that the gap is due
 to packet reordering rather than because of loss). The value of *Reorder Tolerance*
-starts from 0 and is set to a greater value when packet reordering is detected
+starts from 0 and is set to a greater value when packet reordering is detected.
 This happens when a "belated" packet, with sequence number older than the latest
 received, has been received, but without retransmission flag. When this is detected
 the *Reorder Tolerance* is set to the value of the interval between latest sequence
@@ -1085,7 +1149,7 @@ Cases when negotiation succeeds:
 | fec,cols:10          | fec,cols:10,rows:20 | fec,cols:10,rows:20,arq:onreq,layout:even
 | fec,layout:staircase | fec,cols:10         | fec,cols:10,rows:1,arq:onreq,layout:staircase
 
-In these cases the configuration is rejected with SRT_REJ_FILTER code:
+In these cases the configuration is rejected with `SRT_REJ_FILTER` code:
 
 | Peer A                | Peer B              | Error reason
 |-----------------------|---------------------|--------------------------
@@ -1147,7 +1211,16 @@ mode. When set to 0, there's no limit for a single sending call.
 
 For Live mode: Default value is 1316, but can be increased up to 1456. Note that
 with the `SRTO_PACKETFILTER` option additional header space is usually required,
-which decreases the maximum possible value for `SRTO_PAYLOADSIZE`.
+which decreases the maximum possible value for `SRTO_PAYLOADSIZE`. Likewise, the
+AES-GCM mode (see [`SRTO_CRYPTOMODE`](#SRTO_CRYPTOMODE)) requires 16 bytes for
+the authentication tag. Both reductions apply together (for example, the
+maximum value is 1436 with the built-in FEC filter and AES-GCM). Setting
+`SRTO_PACKETFILTER` or `SRTO_CRYPTOMODE` decreases a previously set greater
+value, and the value is also decreased during the connection if the packet
+filter or AES-GCM mode is negotiated with the peer. Over IPv6, the IP header is
+20 bytes longer, so the limit is reduced by 20 bytes when the connection is
+established (1436, or 1416 with the built-in FEC filter and AES-GCM). An
+IPv4-mapped IPv6 peer address uses IPv4 on the wire and is not affected.
 
 For File mode: Default value is 0 and it's recommended not to be changed.
 
@@ -1198,19 +1271,20 @@ undefined behavior:
   (the service allows all clients to freely decide about encryption, or the
   server uses more elaborate rules for encryption).
 
-  - **Bidirectional in Rendezvous mode**: In Rendezvous mode it is assumed that the settings (including `PBKEYLEN`) are known at both ends.
-  as it is with Listener mode, so both parties should set the same passphrase and the same key length,
-  or both should leave the `SRTO_PBKEYLEN` option unchanged (which results in default 16).
+  - **Bidirectional in Rendezvous mode**: In Rendezvous mode it is assumed that
+  the settings (including `PBKEYLEN`) are known at both ends, so both parties
+  should set the same passphrase and the same key length, or both should leave
+  the `SRTO_PBKEYLEN` option unchanged (which results in default 16).
 
   - **Unwanted behavior cases**: if both parties set `PBKEYLEN` and the value
   on both sides is different, this is considered a conflict. It is resolved by
   the Initiator party, which takes its own value, if the `SRTO_SENDER`
-  option is set to true. Otherwise, it takes the value from the Responder party. The
-  assignment of Initiator-Responder roles matches the Caller-Listener layout.
-  In the case of Rendezvous this assignment depends on the result of
-  the cookie comparison.  **It is highly recommended to never allow this to
-  happen**, as this may result in having one party's setting of length = 32 be
-  overridden by the other party's setting of length = 16.
+  option is set to true. Otherwise, it takes the value from the Responder
+  party. The assignment of Initiator-Responder roles matches the
+  Caller-Listener layout. In the case of Rendezvous this assignment depends on
+  the result of the cookie comparison. **It is highly recommended to never
+  allow this to happen**, as this may result in having one party's setting of
+  length = 32 be overridden by the other party's setting of length = 16.
 
 | Initiator     |             | Responder     |             | Result  |
 |---------------|-------------|---------------|-------------|---------|
@@ -1512,11 +1586,24 @@ An SRT sender option to choose between two retransmission algorithms:
 - 0 - aggressive retransmission algorithm (default until SRT v1.4.4), and
 - 1 - efficient retransmission algorithm (introduced in SRT v1.4.2; default since SRT v1.4.4).
 
-The aggressive retransmission algorithm causes the SRT sender to schedule a packet for retransmission each time it receives a negative acknowledgement (NAK). On a network characterized by low packet loss levels and link capacity high enough to accommodate extra retransmission overhead, this algorithm increases the chances of recovering from packet loss with a minimum delay, and may better suit end-to-end latency constraints.
+The aggressive retransmission algorithm causes the SRT sender to schedule a
+packet for retransmission each time it receives a negative acknowledgement
+(NAK). On a network characterized by low packet loss levels and link capacity
+high enough to accommodate extra retransmission overhead, this algorithm
+increases the chances of recovering from packet loss with a minimum delay, and
+may better suit end-to-end latency constraints.
 
-The new efficient algorithm optimizes the bandwidth usage by producing fewer retransmissions per lost packet. It takes SRT statistics into account to determine if a retransmitted packet is still in flight and could reach the receiver in time, so that some of the NAK reports are ignored by the sender. This algorithm better fits general use cases, as well as cases where channel bandwidth is limited.
+The new efficient algorithm optimizes the bandwidth usage by producing fewer
+retransmissions per lost packet. It takes SRT statistics into account to
+determine if a retransmitted packet is still in flight and could reach the
+receiver in time, so that some of the NAK reports are ignored by the sender.
+This algorithm better fits general use cases, as well as cases where channel
+bandwidth is limited.
 
-To learn more about the algorithms, read ["Improving SRT Retransmissions — Experiments with Simulated Live Streaming (Part 1)"](https://medium.com/innovation-labs-blog/improving-srt-retransmissions-experiments-with-simulated-live-streaming-part-1-7d192483bba4) article.
+To learn more about the algorithms, read ["Improving SRT Retransmissions —
+Experiments with Simulated Live Streaming (Part
+1)"](https://medium.com/innovation-labs-blog/improving-srt-retransmissions-experiments-with-simulated-live-streaming-part-1-7d192483bba4)
+article.
 
 NOTE: This option is effective only on the sending side. It influences the decision
 as to whether a particular reported lost packet should be retransmitted at a

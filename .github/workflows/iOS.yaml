@@ -17,9 +17,9 @@ jobs:
   build:
     strategy:
       matrix:
-        cxxstdsync: [OFF, ON]
+        sync: [posix, std]
 
-    name: iOS-cxxsync${{ matrix.cxxstdsync }}
+    name: iOS SYNC=${{ matrix.sync }}
     runs-on: macos-latest
 
     steps:
@@ -30,26 +30,29 @@ jobs:
       uses: actions/cache/restore@v6
       with:
         path: ${{ runner.temp }}/ccache
-        key: srt-ccache-ios-${{ runner.os }}-${{ runner.arch }}-${{ matrix.cxxstdsync }}-${{ hashFiles('CMakeLists.txt', 'cmake_object_lib_support.c', 'apps/**', 'common/**', 'haicrypt/**', 'scripts/**', 'srtcore/**') }}
-        restore-keys: srt-ccache-ios-${{ runner.os }}-${{ runner.arch }}-${{ matrix.cxxstdsync }}-
+        key: srt-ccache-ios-${{ runner.os }}-${{ runner.arch }}-${{ matrix.sync }}-${{ hashFiles('CMakeLists.txt', 'cmake_object_lib_support.c', 'apps/**', 'common/**', 'haicrypt/**', 'scripts/**', 'srtcore/**') }}
+        restore-keys: srt-ccache-ios-${{ runner.os }}-${{ runner.arch }}-${{ matrix.sync }}-
     - name: Install dependency packages
       run: |
-         brew install ccache make llvm
+         ./scripts/workflows/build/macos-prepare-environment.sh
+         brew install ccache
          ccache --max-size=200M
          ccache --zero-stats
     - name: configure
       run: |
-        mkdir _build && cd _build
         export PATH="/opt/homebrew/opt/llvm/bin:$PATH" CC=clang CXX=clang++
-        cmake .. -DCMAKE_MAKE_PROGRAM=gmake -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DENABLE_ENCRYPTION=OFF -DENABLE_STDCXX_SYNC=${{matrix.cxxstdsync}} -DENABLE_MONOTONIC_CLOCK=OFF -DENABLE_UNITTESTS=OFF -DUSE_CXX_STD=c++11 -DENABLE_BONDING=ON --toolchain scripts/iOS.cmake
+        echo "Compiler id:"
+        $CXX -v
+        ./scripts/workflows/build/configure.sh _build -sync ${{ matrix.sync }} -ut off -enc off -std 11 -bonding on -- -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_MAKE_PROGRAM=gmake --toolchain scripts/iOS.cmake
+
     - name: build
-      run: cd _build && cmake --build ./
+      run: ./scripts/workflows/build/build.sh _build
     - name: Save ccache
       if: ${{ success() && github.event_name != 'pull_request' }}
       uses: actions/cache/save@v6
       with:
         path: ${{ runner.temp }}/ccache
-        key: srt-ccache-ios-${{ runner.os }}-${{ runner.arch }}-${{ matrix.cxxstdsync }}-${{ hashFiles('CMakeLists.txt', 'cmake_object_lib_support.c', 'apps/**', 'common/**', 'haicrypt/**', 'scripts/**', 'srtcore/**') }}
+        key: srt-ccache-ios-${{ runner.os }}-${{ runner.arch }}-${{ matrix.sync }}-${{ hashFiles('CMakeLists.txt', 'cmake_object_lib_support.c', 'apps/**', 'common/**', 'haicrypt/**', 'scripts/**', 'srtcore/**') }}
     - name: Show ccache statistics
       if: always()
       run: ccache --show-stats
